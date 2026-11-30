@@ -128,7 +128,7 @@ pub(super) fn draw(frame: &mut Frame, layout: &Layout, overview: &overview::Over
     let data = &overview.resources;
     let cpu = layout.cpu;
     section(frame, cpu, "◎ CPU");
-    if let Some(value) = data.cpu {
+    if let Some((value, time)) = overview.last_cpu {
         measure(
             frame,
             cpu,
@@ -136,7 +136,11 @@ pub(super) fn draw(frame: &mut Frame, layout: &Layout, overview: &overview::Over
             "占用",
             Some(((value * 100.).round() as u64, 10000)),
             &palette,
-            String::new(),
+            if data.cpu.is_none() || time.elapsed().as_secs() >= 8 {
+                format!("{} 秒前", time.elapsed().as_secs())
+            } else {
+                String::new()
+            },
         );
     } else {
         line(frame, cpu.x, cpu.y + 1, cpu.width, "占用  采样中");

@@ -1,6 +1,12 @@
 use super::*;
 
-pub(super) fn sources(frame: &mut Frame, area: Rect, items: &[ActionId], state: &State) {
+pub(super) fn sources(
+    frame: &mut Frame,
+    hits: &mut Hits,
+    area: Rect,
+    items: &[ActionId],
+    state: &State,
+) {
     row(frame, area, 0, Line::styled("日志", bold()));
     dashboard::section(frame, after(area, 2), "日志来源");
     let list = after(area, 3);
@@ -19,11 +25,16 @@ pub(super) fn sources(frame: &mut Frame, area: Rect, items: &[ActionId], state: 
     if entries.is_empty() {
         row(frame, list, 0, "本机未配置日志来源");
     } else {
-        described_items(frame, list, &entries, state);
+        described_items(frame, hits, list, &entries, state);
     }
 }
 
-pub(super) fn reader(frame: &mut Frame, area: Rect, reader: &Reader) -> String {
+pub(super) fn reader(
+    frame: &mut Frame,
+    hits: &mut Hits,
+    area: Rect,
+    reader: &Reader,
+) -> Vec<Shortcut> {
     row(frame, area, 0, Line::styled(reader.title.clone(), bold()));
     let mut status = match (reader.live(), reader.paused) {
         (false, true) => "跟随已结束 · 已暂停",
@@ -46,9 +57,9 @@ pub(super) fn reader(frame: &mut Frame, area: Rect, reader: &Reader) -> String {
         data = after(data, 1);
     }
     let lines = reader.matching();
+    let start = hits.reader_start(reader, lines.len(), data.height);
     if !lines.is_empty() {
-        let end = lines.len().saturating_sub(reader.offset);
-        let start = end.saturating_sub(data.height.into());
+        let end = (start + usize::from(data.height)).min(lines.len());
         for (index, line) in lines[start..end].iter().enumerate() {
             row(frame, data, index as u16, clean(line));
         }
@@ -58,21 +69,17 @@ pub(super) fn reader(frame: &mut Frame, area: Rect, reader: &Reader) -> String {
         row(frame, data, 0, "暂无记录");
     }
     if reader.editing {
-        return "Enter 应用筛选   Esc 结束输入".into();
+        return vec![Key(Enter, "应用筛选"), Key(Esc, "结束输入")];
     }
-    let mut hint = String::from("↑↓ 翻阅   / 筛选");
+    let mut hint = vec![Hint("↑↓ 翻阅"), Key(Char('/'), "筛选")];
     if reader.live() || reader.paused {
-        hint.push_str(if reader.paused {
-            "   空格 恢复"
-        } else {
-            "   空格 暂停"
-        });
+        hint.push(Key(Char(' '), if reader.paused { "恢复" } else { "暂停" }));
     }
     match reader.kernel {
-        Some(false) => hint.push_str("   l 内核日志"),
-        Some(true) => hint.push_str("   l 服务日志"),
+        Some(false) => hint.push(Key(Char('l'), "内核日志")),
+        Some(true) => hint.push(Key(Char('l'), "服务日志")),
         None => {}
     }
-    hint.push_str("   Esc 返回");
+    hint.push(Key(Esc, "返回"));
     hint
 }

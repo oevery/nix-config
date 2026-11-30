@@ -96,7 +96,7 @@ impl Layout {
         );
         let identity_y = badge.y + u16::from(!wide);
         let start = badge.bottom() + gap;
-        let pane = (inner - 4) / 2;
+        let pane = inner.saturating_sub(4) / 2;
         let right = margin + pane + 4;
         let cpu = Rect::new(margin, start, pane, if tall { 7 } else { 5 });
         let memory = Rect::new(right, start, pane, 5);
@@ -122,7 +122,7 @@ impl Layout {
             Target::Changes => Rect::new(self.area.right() - 16, self.maintenance + 1, 16, 1),
             _ => {
                 let index = TARGETS.iter().position(|item| *item == target).unwrap() as u16;
-                Rect::new(self.area.x + 16 + index * 8, top, 7, 1)
+                Rect::new(self.area.x + 16 + index * 8, top, 7, 2)
             }
         }
     }
@@ -215,38 +215,33 @@ pub(super) fn header(
     for &target in &TARGETS[..5] {
         let rect = layout.target(target);
         let focus = state.header_focus && state.home_target == target && state.nav_enabled();
-        let text = if target == Target::Search {
-            "[ 搜索 / ]".into()
+        let label = if target == Target::Search {
+            action_label(theme::shortcut(KeyCode::Char('/'), target.label()), focus)
         } else {
-            format!(" {} ", target.label())
+            Line::from(vec![
+                Span::styled(if focus { "›" } else { " " }, ink()),
+                Span::styled(
+                    target.label(),
+                    if target == current {
+                        ink()
+                    } else {
+                        Style::default()
+                    },
+                ),
+            ])
         };
-        let style = if focus {
-            strong().add_modifier(Modifier::REVERSED)
-        } else if target == current {
-            ink()
-        } else {
-            Style::default()
-        };
-        let label = Line::styled(text, style);
-        line(
-            frame,
-            rect.x,
-            rect.y,
-            rect.width,
-            if target == Target::Search {
-                label.right_aligned()
-            } else {
-                label
-            },
-        );
+        line(frame, rect.x, rect.y, rect.width, label);
     }
     let nav = layout.target(current);
-    let (x, width) = slide.map_or((nav.x, 4), |(previous, progress)| {
-        let from = f64::from(layout.target(previous).x);
-        let travel = f64::from(nav.x) - from;
-        let front = (from + travel * (1. - (1. - progress).powi(2))).round() as u16;
-        let tail = (from + travel * progress.powi(2)).round() as u16;
-        (front.min(tail), 4 + front.abs_diff(tail))
+    let full_width = Line::raw(current.label()).width() as u16;
+    let (x, width) = slide.map_or((nav.x, full_width), |(previous, progress)| {
+        let width = 1 + (f64::from(full_width - 1) * (1. - (1. - progress).powi(2))).round() as u16;
+        let inset = if layout.target(previous).x > nav.x {
+            full_width - width
+        } else {
+            0
+        };
+        (nav.x + inset, width)
     });
     line(
         frame,
@@ -255,6 +250,13 @@ pub(super) fn header(
         width,
         Line::styled("━".repeat(width.into()), ink()),
     );
+}
+
+fn action_label(mut label: Line<'static>, focus: bool) -> Line<'static> {
+    if focus {
+        label.spans.insert(0, Span::styled("› ", ink()));
+    }
+    label.right_aligned()
 }
 
 pub(super) fn draw(frame: &mut Frame, state: &State, graphic: bool) {
@@ -378,16 +380,10 @@ pub(super) fn draw(frame: &mut Frame, state: &State, graphic: bool) {
             rect.x,
             rect.y,
             rect.width,
-            Line::styled(
-                "[ 查看更改 ↵ ]",
-                if state.header_focus && state.nav_enabled() && state.home_target == Target::Changes
-                {
-                    strong().add_modifier(Modifier::REVERSED)
-                } else {
-                    Style::default()
-                },
-            )
-            .right_aligned(),
+            action_label(
+                Line::raw(format!("[ {} ]", Target::Changes.label())),
+                state.header_focus && state.nav_enabled() && state.home_target == Target::Changes,
+            ),
         );
     }
     let config = Line::from(format!("生效配置  {}", text(|v| &v.generation)));
@@ -411,21 +407,4 @@ pub(super) fn draw(frame: &mut Frame, state: &State, graphic: bool) {
             "同步会在预检时停止，当前系统不受影响。",
         );
     }
-    line(
-        frame,
-        area.x,
-        size.height - 2,
-        area.width,
-        Line::styled(
-            "─".repeat(area.width.into()),
-            Style::default().add_modifier(Modifier::DIM),
-        ),
-    );
-    line(
-        frame,
-        area.x,
-        size.height - 1,
-        area.width,
-        "Tab / ←→ 选择    ↵ 打开    / 搜索    ? 帮助    q 退出",
-    );
 }

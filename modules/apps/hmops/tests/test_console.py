@@ -4,6 +4,7 @@ import shlex
 import subprocess
 import tempfile
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -11,10 +12,14 @@ from pathlib import Path
 BINARY = Path(os.environ.get("HMOPS_TEST_BIN", Path(__file__).resolve().parents[1] / "target/debug/hmops")).resolve()
 CONTROLLER = """#!/bin/sh
 case "$*" in
-  'status --json') cat "$HOME/status";;
+  'status --json')
+    while test -e "$HOME/hold-status"; do sleep 0.03; done
+    cat "$HOME/status";;
+  'subscription list --json') cat "$HOME/subscriptions";;
   'logs -n 100 -f')
     exec 3<> "$HOME/release"
     echo $$ >> "$HOME/follows"
+    if test -f "$HOME/history"; then cat "$HOME/history"; fi
     echo record-A
     read -r release <&3 && echo record-B;;
   *) echo "$*" >> "$HOME/unexpected"; exit 2;;
@@ -55,15 +60,32 @@ class ConsoleTest(unittest.TestCase):
     def tmux(self, *args):
         return subprocess.check_output([*self.socket, *args], text=True)
 
-    def start(self, width, height):
+    def start(self, width, height, motion="off"):
         command = ["env", f"HOME={self.root}", f"XDG_CONFIG_HOME={self.root}",
-                   f"PATH={self.root}:{os.environ['PATH']}", str(BINARY), "tui", "--motion", "off"]
+                   f"PATH={self.root}:{os.environ['PATH']}", str(BINARY), "tui", "--motion", motion]
         self.tmux("new-session", "-d", "-s", "fixture", "-x", str(width), "-y", str(height),
                   "exec " + shlex.join(command))
         self.see("配置状态")
 
     def keys(self, *keys):
         self.tmux("send-keys", "-t", "fixture", *keys)
+
+    def wheel(self, x, y, direction, count=1):
+        button = {"up": 64, "down": 65}[direction]
+        self.tmux("send-keys", "-t", "fixture", "-l", f"\x1b[<{button};{x};{y}M" * count)
+
+    def position(self, label, last=False):
+        frame = self.see(label)
+        rows = list(enumerate(frame.splitlines(), 1))
+        for y, line in reversed(rows) if last else rows:
+            if label in line:
+                x = 1 + sum(2 if unicodedata.east_asian_width(ch) in ("F", "W") else 1
+                            for ch in line[:line.index(label)])
+                return x, y
+
+    def click(self, label, last=False):
+        x, y = self.position(label, last)
+        self.tmux("send-keys", "-t", "fixture", "-l", f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
 
     def see(self, *texts):
         deadline = time.monotonic() + 5
@@ -105,6 +127,26 @@ class ConsoleTest(unittest.TestCase):
                 self.keys("Escape")
                 self.see("➤ Multica")
 
+    def test_tab_indicator_survives_mouse_release_during_transition(self):
+        self.start(104, 24, motion="full")
+        self.click("服务")
+        self.see("➤ Mihomo")
+        x, y = self.position("日志")
+        self.tmux("send-keys", "-t", "fixture", "-l", f"\x1b[<0;{x};{y}M")
+        frame = self.see("日志来源")
+        self.assertEqual(frame.splitlines()[y].find("━"), x - 1)
+        self.tmux("send-keys", "-t", "fixture", "-l", f"\x1b[<0;{x};{y}m")
+        frame = self.see("━━━━")
+        self.assertEqual(frame.splitlines()[y].find("━━━━"), x - 1)
+
+        self.keys("Tab", "Left")
+        self.see("›服务", "日志来源")
+        self.keys("Enter")
+        self.see("➤ Mihomo")
+        x, y = self.position("服务")
+        frame = self.see("━━━━")
+        self.assertEqual(frame.splitlines()[y].find("━━━━"), x - 1)
+
     def test_controls_in_detail_and_search(self):
         self.start(104, 24)
         self.search("停止服务", "没有匹配的本机操作")
@@ -124,6 +166,54 @@ class ConsoleTest(unittest.TestCase):
         self.keys("Escape")
         self.see("➤ Mihomo", "未知")
         self.search("启动服务", "没有匹配的本机操作")
+
+    def test_content_loading_and_refresh(self):
+        self.set_status("running")
+        self.start(80, 24)
+        hold = self.root / "hold-status"
+        hold.touch()
+        self.keys("Right", "Right", "Enter")
+        self.see("正在读取服务状态", "➤ Mihomo")
+        self.click("➤ Mihomo")
+        frame = self.see("服务 / Mihomo", "正在读取服务状态")
+        self.assertNotIn("开机自启", frame)
+        hold.unlink()
+        self.see("运行中", "开机自启")
+        hold.touch()
+        self.set_status("stopped")
+        self.keys("r")
+        self.see("正在刷新服务状态", "运行中", "开机自启")
+        hold.unlink()
+        self.see("已停止", "开机自启")
+
+    def test_modal_mouse_and_confirmation_focus(self):
+        prefix = "同名订阅" * 10
+        (self.root / "subscriptions").write_text(json.dumps({
+            "active_id": 1, "subscriptions": [{"id": 1, "name": prefix + "甲"}, {"id": 43, "name": prefix + "乙"}]
+        }))
+        self.start(104, 24)
+        self.services()
+        self.keys("/", "管理订阅")
+        self.click("Mihomo · 管理订阅")
+        self.see("› [ 取消 ]", "[ 管理订阅 ]")
+        self.keys("Right")
+        self.see("› [ 管理订阅 ]")
+        self.keys("Left")
+        self.click("维护")
+        self.see("[ 取消 ]", "[ 管理订阅 ]")
+        self.keys("Enter")
+        self.see("服务 / Mihomo", "常用操作")
+        self.click("管理订阅")
+        self.click("[ 管理订阅 ]")
+        self.click("#43")
+        self.see("应用 #43「同名订阅", "[ 应用订阅 ]")
+        self.click("[ 取消 ]")
+        self.click("[d] 移除")
+        self.see("移除 #43「同名订阅", "[ 移除订阅 ]")
+        self.click("[ 取消 ]")
+        self.see("#43", "[d] 移除")
+        self.keys("Escape")
+        self.see("服务 / Mihomo")
 
     def test_pause_at_eof_and_follow_lifecycle(self):
         self.set_modules(["mihomo", "multica"])
@@ -156,13 +246,78 @@ class ConsoleTest(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(process, 0)
 
+    def test_wheel_preserves_list_selection_and_footer_actions(self):
+        (self.root / "subscriptions").write_text(json.dumps({
+            "active_id": 1, "subscriptions": [{"id": i, "name": f"source-{i:02d}"} for i in range(1, 21)]
+        }))
+        self.start(104, 24)
+        self.click("帮助")
+        self.click("[Esc] 返回")
+        self.click("[/] 搜索", last=True)
+        self.keys("管理订阅")
+        self.click("[↵] 打开")
+        self.click("[ 管理订阅 ]")
+        self.see("➤ #1", "source-01")
+        self.wheel(80, 15, "down", 9)
+        self.assertNotIn("source-01", self.see("source-20"))
+        self.keys("Enter")
+        self.see("已是当前订阅", "source-20")
+        self.wheel(80, 15, "up", 9)
+        self.see("➤ #1", "source-01")
+        self.click("[Esc] 返回")
+        self.see("常用操作")
+
+    def test_help_footer_from_header_focus(self):
+        self.start(80, 24)
+        self.keys("Tab", "Right", "?")
+        frame = self.see("按键帮助", "[Esc] 返回")
+        self.assertEqual(frame.splitlines()[-1].strip(), "[Esc] 返回")
+        self.click("[Esc] 返回")
+        self.see("配置状态", "›维护")
+
+    def test_wheel_pauses_logs_and_modal_owns_input(self):
+        (self.root / "history").write_text("".join(f"log-{i:02d}\n" for i in range(40)))
+        self.start(104, 24)
+        self.keys("Right", "Right", "Right", "Enter", "Enter")
+        self.see("record-A", "跟随中")
+        self.wheel(95, 18, "up")
+        self.assertNotIn("record-A", self.see("已暂停", "log-37"))
+        self.keys("Tab", "/")
+        self.see("↑↓ 选择")
+        self.wheel(95, 18, "down", 10)
+        self.keys("Escape")
+        self.see("Mihomo / 服务日志", "[Tab] 返回内容")
+        self.click("[Tab] 返回内容")
+        self.assertNotIn("record-A", self.see("已暂停", "log-37"))
+        self.click("[空格] 恢复")
+        self.see("跟随中", "record-A")
+
+    def test_wheel_scrolls_static_diff(self):
+        repo = self.root / ".config/home-manager"
+        repo.mkdir(parents=True)
+        git = ["git", "-C", str(repo)]
+        subprocess.run([*git, "init", "-q"], check=True)
+        lock = repo / "flake.lock"
+        lock.write_text("base\n")
+        subprocess.run([*git, "add", "flake.lock"], check=True)
+        subprocess.run([*git, "-c", "user.name=test", "-c", "user.email=test@example.org",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], check=True)
+        lock.write_text("".join(f"change-{i:02d}\n" for i in range(40)))
+        self.start(80, 24)
+        self.keys("/", "查看锁文件变更", "Enter")
+        self.see("diff --git", "+change-00")
+        self.wheel(75, 12, "down", 25)
+        self.assertNotIn("diff --git", self.see("+change-39"))
+        self.wheel(75, 12, "up")
+        self.assertNotIn("+change-39", self.see("+change-23"))
+
     def test_layout(self):
         for width, height in ((80, 24), (104, 24), (142, 50)):
             with self.subTest(size=(width, height)):
                 self.start(width, height)
                 self.services()
                 self.keys("Down", "Down", "Enter")
-                self.see("服务 / Mihomo / 服务日志", "record-A", "Esc 返回")
+                self.see("服务 / Mihomo / 服务日志", "record-A", "[Esc] 返回")
                 self.keys("Escape")
                 self.see("➤ 查看日志")
                 self.tmux("kill-session", "-t", "fixture")

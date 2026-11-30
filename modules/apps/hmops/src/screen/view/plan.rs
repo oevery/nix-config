@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn draw(
     frame: &mut Frame,
+    hits: &mut Hits,
     area: Rect,
     host: &Host,
     state: &State,
@@ -129,11 +130,10 @@ pub(super) fn draw(
     }
     if state.job.is_none() {
         dashboard::section(frame, after(context, actions), "可用操作");
-        menu(
+        SelectableList::new(after(context, actions + 1), state.focus).labels(
             frame,
-            after(context, actions + 1),
+            hits,
             labels,
-            state.focus,
             state.content_focused(),
         );
     }

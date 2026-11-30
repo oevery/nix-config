@@ -13,11 +13,17 @@ fn columns(area: Rect, at: u16) -> (Rect, Rect) {
     )
 }
 
-pub(super) fn list(frame: &mut Frame, area: Rect, items: &[ActionId], state: &State) {
-    let (names, rest) = columns(area, 16);
-    let (states, details) = columns(rest, 12);
-    for (index, action) in items.iter().enumerate() {
-        let Open(module) = action else { continue };
+pub(super) fn list(
+    frame: &mut Frame,
+    hits: &mut Hits,
+    area: Rect,
+    items: &[ActionId],
+    state: &State,
+) {
+    SelectableList::new(area, state.focus).rows(hits, items.len(), |index, rect| {
+        let (names, rest) = columns(rect, 16);
+        let (states, details) = columns(rest, 12);
+        let Open(module) = items[index] else { return };
         let active = state.content_focused() && state.focus == index;
         let style = if active {
             theme::brand()
@@ -29,9 +35,9 @@ pub(super) fn list(frame: &mut Frame, area: Rect, items: &[ActionId], state: &St
             Module::Multica => "本机任务执行器与日志",
             Module::Magpie => "网关状态、健康检查与管理入口",
         };
-        let status = state.services.as_ref().map_or("查询中", |snapshot| {
+        let status = state.services.as_ref().map_or("—", |snapshot| {
             let data = &snapshot["services"][module.name().to_ascii_lowercase()];
-            if *module == Module::Mihomo {
+            if module == Module::Mihomo {
                 service_state(data)
             } else if data["LoadState"] == "loaded" {
                 match data["ActiveState"].as_str() {
@@ -47,11 +53,11 @@ pub(super) fn list(frame: &mut Frame, area: Rect, items: &[ActionId], state: &St
                 "未知"
             }
         });
-        let line = index as u16;
+        let line = 0;
         list_item(frame, names, index, module.name(), state);
         row(frame, states, line, Line::styled(status, style));
         row(frame, details, line, Line::styled(description, style));
-    }
+    });
 }
 
 fn service_state(status: &Value) -> &'static str {
@@ -66,8 +72,27 @@ fn service_state(status: &Value) -> &'static str {
     }
 }
 
-pub(super) fn overview(frame: &mut Frame, area: Rect, items: &[ActionId], state: &State) {
+pub(super) fn overview(
+    frame: &mut Frame,
+    hits: &mut Hits,
+    area: Rect,
+    items: &[ActionId],
+    state: &State,
+) {
     row(frame, area, 0, Line::styled("服务 / Mihomo", bold()));
+    if let Some(query) = &state.query {
+        loading(
+            frame,
+            after(area, 1),
+            query,
+            !state.status.is_null(),
+            "服务状态",
+            state.motion == "full",
+        );
+        if state.status.is_null() {
+            return;
+        }
+    }
     let running = service_state(&state.status);
     let boot = flag(&state.status, "autostart", "已开启", "已关闭");
     let source = match (
@@ -155,6 +180,7 @@ pub(super) fn overview(frame: &mut Frame, area: Rect, items: &[ActionId], state:
         };
         let active = state.content_focused() && state.focus == index;
         let (labels, notes) = columns(actions, 17);
+        hits.item(actions, line, index);
         item(frame, labels, line, name, active);
         row(
             frame,
@@ -171,25 +197,24 @@ pub(super) fn overview(frame: &mut Frame, area: Rect, items: &[ActionId], state:
         );
         line += 1;
     }
-    if state.query.is_some() || !state.status_error.is_empty() {
-        let message = if state.query.is_some() {
-            "正在读取服务状态…".into()
-        } else {
-            format!("状态查询失败：{}；按 r 重试", state.status_error)
-        };
-        row(frame, area, 1, message);
+    if !state.status_error.is_empty() {
+        row(
+            frame,
+            area,
+            1,
+            format!("状态查询失败：{}；按 r 重试", state.status_error),
+        );
     }
 }
 
-pub(super) fn subscriptions_popup(frame: &mut Frame, panel: &subscriptions::Panel) {
+pub(super) fn subscriptions_popup(
+    frame: &mut Frame,
+    hits: &mut Hits,
+    panel: &subscriptions::Panel,
+) {
     use subscriptions::Mode;
-    let rect = popup_rect(frame.area());
-    let block = Block::bordered()
-        .title(" 管理订阅 ")
-        .border_style(theme::brand());
-    let inner = block.inner(rect);
-    frame.render_widget(Clear, rect);
-    frame.render_widget(block, rect);
+    let dialog = Dialog::open(frame, hits, "管理订阅", 72, 15, panel.scroll);
+    let inner = dialog.body;
     let (message, hint) = match &panel.mode {
         Mode::List => {
             let labels: Vec<_> = panel
@@ -211,35 +236,62 @@ pub(super) fn subscriptions_popup(frame: &mut Frame, panel: &subscriptions::Pane
             if labels.is_empty() {
                 row(frame, inner, 0, "没有可显示的订阅");
             } else {
-                menu(
-                    frame,
+                SelectableList::new(
                     Rect {
                         height: inner.height - 3,
                         ..inner
                     },
-                    &labels,
                     panel.focus,
-                    true,
-                );
+                )
+                .labels(frame, hits, &labels, true);
             }
             (
                 panel.notice.clone(),
-                "↑↓ 选择   Enter 应用   a 添加   d 移除   Esc 返回",
+                vec![
+                    Hint("↑↓ 选择"),
+                    Key(Enter, "应用"),
+                    Key(Char('a'), "添加"),
+                    Key(Char('d'), "移除"),
+                    Key(Esc, "返回"),
+                ],
             )
         }
         Mode::Name(name) => {
             row(frame, inner, 0, format!("订阅名称  {name}▏"));
             (
                 "下一步输入隐藏的 HTTPS 地址；添加只登记，不下载或切换。".into(),
-                "Enter 继续   Esc 取消",
+                vec![Key(Enter, "继续"), Key(Esc, "取消")],
             )
         }
-        Mode::Confirm { remove, id } => {
+        Mode::Confirm {
+            remove,
+            id,
+            confirm,
+        } => {
             row(
                 frame,
                 inner,
                 0,
-                format!("{}订阅 #{}？", if *remove { "移除" } else { "应用" }, id),
+                format!(
+                    "{} #{id}「{}」？",
+                    if *remove { "移除" } else { "应用" },
+                    panel
+                        .subscriptions
+                        .iter()
+                        .find(|entry| entry.id == *id)
+                        .map(|entry| clean(&entry.name))
+                        .unwrap_or_default()
+                ),
+            );
+            dialog.buttons(
+                frame,
+                hits,
+                if *remove {
+                    "移除订阅"
+                } else {
+                    "应用订阅"
+                },
+                *confirm,
             );
             (
                 (if *remove {
@@ -248,7 +300,7 @@ pub(super) fn subscriptions_popup(frame: &mut Frame, panel: &subscriptions::Pane
                     "下载并校验后应用；配置改变且服务运行时将重启。"
                 })
                 .into(),
-                "y 确认   Esc 取消",
+                vec![],
             )
         }
     };
@@ -259,5 +311,5 @@ pub(super) fn subscriptions_popup(frame: &mut Frame, panel: &subscriptions::Pane
             ..after(inner, inner.height - 3)
         },
     );
-    row(frame, inner, inner.height - 1, hint);
+    shortcut_row(frame, hits, dialog.footer, &hint);
 }

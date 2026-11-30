@@ -1,4 +1,9 @@
 use super::*;
+mod components;
+pub(super) use components::{confirmation_key, Hit, Hits};
+use components::{loading, shortcut_row, Dialog, PageLayout, SelectableList, Shortcut};
+use KeyCode::{Char, Enter, Esc};
+use Shortcut::{Hint, Key};
 mod logs;
 mod plan;
 mod services;
@@ -47,7 +52,7 @@ fn item(frame: &mut Frame, area: Rect, line: u16, label: &str, active: bool) {
 }
 fn list_item(frame: &mut Frame, area: Rect, index: usize, label: &str, state: &State) {
     let selected = state.content_focused() && state.focus == index;
-    let line = index as u16;
+    let line = 0;
     item(frame, area, line, label, selected);
     if selected
         && line < area.height
@@ -60,24 +65,7 @@ fn list_item(frame: &mut Frame, area: Rect, index: usize, label: &str, state: &S
         );
     }
 }
-fn menu(frame: &mut Frame, area: Rect, labels: &[String], focus: usize, focused: bool) {
-    let start = focus.saturating_sub(usize::from(area.height).saturating_sub(1));
-    for (idx, label) in labels
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(area.height.into())
-    {
-        item(
-            frame,
-            area,
-            (idx - start) as u16,
-            label,
-            focused && idx == focus,
-        );
-    }
-}
-fn maintenance(frame: &mut Frame, area: Rect, items: &[ActionId], state: &State) {
+fn maintenance(frame: &mut Frame, hits: &mut Hits, area: Rect, items: &[ActionId], state: &State) {
     let entries: Vec<_> = items
         .iter()
         .map(|action| {
@@ -92,10 +80,11 @@ fn maintenance(frame: &mut Frame, area: Rect, items: &[ActionId], state: &State)
             (action.index_label(), description)
         })
         .collect();
-    described_items(frame, area, &entries, state);
+    described_items(frame, hits, area, &entries, state);
 }
 fn described_items(
     frame: &mut Frame,
+    hits: &mut Hits,
     area: Rect,
     entries: &[(String, &'static str)],
     state: &State,
@@ -109,10 +98,11 @@ fn described_items(
     let paired = entries
         .iter()
         .all(|(_, note)| column + Line::raw(*note).width() <= usize::from(area.width));
-    for (index, (name, note)) in entries.iter().enumerate() {
+    SelectableList::new(area, state.focus).rows(hits, entries.len(), |index, rect| {
+        let (name, note) = &entries[index];
         let selected = state.focus == index;
         let active = state.content_focused() && selected;
-        list_item(frame, area, index, name, state);
+        list_item(frame, rect, index, name, state);
         let style = if active {
             theme::brand()
         } else {
@@ -125,9 +115,9 @@ fn described_items(
                 Rect {
                     x: area.x + column,
                     width: area.width - column,
-                    ..area
+                    ..rect
                 },
-                index as u16,
+                0,
                 Line::styled(*note, style),
             );
         } else if selected {
@@ -136,7 +126,7 @@ fn described_items(
                 after(area, entries.len() as u16 + 1),
             );
         }
-    }
+    });
 }
 fn path(frame: &mut Frame, area: Rect, state: &State) {
     let width = area.width;
@@ -240,7 +230,7 @@ fn path(frame: &mut Frame, area: Rect, state: &State) {
         },
     );
 }
-fn route(frame: &mut Frame, area: Rect, host: &Host, state: &State) {
+fn route(frame: &mut Frame, hits: &mut Hits, area: Rect, host: &Host, state: &State) {
     let items = state.items(host);
     let labels = items
         .iter()
@@ -248,20 +238,30 @@ fn route(frame: &mut Frame, area: Rect, host: &Host, state: &State) {
         .collect::<Vec<_>>();
     match state.route {
         Route::Home => unreachable!("首页单独布局"),
-        Route::Logs => logs::sources(frame, area, &items, state),
+        Route::Logs => logs::sources(frame, hits, area, &items, state),
         Route::Maintenance | Route::Services => {
             dashboard::section(frame, area, state.route.section().label());
             if items.is_empty() {
                 row(frame, area, 2, "本机没有配置此栏目的项目");
             } else if state.route == Route::Services {
-                services::list(frame, after(area, 2), &items, state);
+                if let Some(query) = &state.services_query {
+                    loading(
+                        frame,
+                        after(area, 1),
+                        query,
+                        state.services.is_some(),
+                        "服务状态",
+                        state.motion == "full",
+                    );
+                }
+                services::list(frame, hits, after(area, 2), &items, state);
             } else {
-                maintenance(frame, after(area, 2), &items, state);
+                maintenance(frame, hits, after(area, 2), &items, state);
             }
         }
         Route::Module(module, tab) => {
             if module == Module::Mihomo && tab == Tab::Overview {
-                services::overview(frame, area, &items, state);
+                services::overview(frame, hits, area, &items, state);
                 return;
             }
             row(
@@ -287,38 +287,29 @@ fn route(frame: &mut Frame, area: Rect, host: &Host, state: &State) {
             } else {
                 2
             };
-            menu(
+            SelectableList::new(after(area, top), state.focus).labels(
                 frame,
-                after(area, top),
+                hits,
                 &labels,
-                state.focus,
                 state.content_focused(),
             );
         }
-        Route::Plan(mode) => plan::draw(frame, area, host, state, mode, &labels),
+        Route::Plan(mode) => plan::draw(frame, hits, area, host, state, mode, &labels),
     }
 }
 pub(super) fn fits(width: u16, height: u16) -> bool {
     width >= 80 && height >= 24
 }
-pub(super) fn popup_rect(bounds: Rect) -> Rect {
-    let width = bounds.width.saturating_sub(8).min(68);
-    let height = 12;
-    Rect::new(
-        (bounds.width - width) / 2,
-        4 + bounds.height.saturating_sub(24) / 4,
-        width,
-        height,
-    )
-}
-fn search_popup(frame: &mut Frame, host: &Host, state: &State, text: &str, pick: usize) {
-    let rect = popup_rect(frame.area());
-    let panel = Block::bordered()
-        .title(" 搜索 ")
-        .border_style(theme::brand());
-    let inner = panel.inner(rect);
-    frame.render_widget(Clear, rect);
-    frame.render_widget(panel, rect);
+fn search_popup(
+    frame: &mut Frame,
+    hits: &mut Hits,
+    host: &Host,
+    state: &State,
+    text: &str,
+    pick: usize,
+) {
+    let dialog = Dialog::open(frame, hits, "搜索", 72, 15, state.palette_scroll);
+    let inner = dialog.body;
     let input = format!("{text}▏");
     let scroll = Line::raw(&input)
         .width()
@@ -341,28 +332,20 @@ fn search_popup(frame: &mut Frame, host: &Host, state: &State, text: &str, pick:
     if results.is_empty() {
         row(frame, inner, 2, "没有匹配的本机操作");
     } else {
-        menu(
-            frame,
-            Rect {
-                height: inner.height - 3,
-                ..after(inner, 2)
-            },
-            &results,
-            pick,
-            true,
-        );
+        SelectableList::new(after(inner, 2), pick).labels(frame, hits, &results, true);
     }
-    row(
+    shortcut_row(
         frame,
-        inner,
-        inner.height - 1,
-        "↑↓ 选择   Enter 打开   Esc 返回",
+        hits,
+        dialog.footer,
+        &[Hint("↑↓ 选择"), Key(Enter, "打开"), Key(Esc, "返回")],
     );
 }
 pub(super) fn draw(
     frame: &mut Frame,
     host: &Host,
     state: &State,
+    hits: &mut Hits,
     graphic: bool,
     system_graphic: bool,
     slide: Option<(dashboard::Target, f64)>,
@@ -378,52 +361,66 @@ pub(super) fn draw(
         return;
     }
     dashboard::header(frame, state, graphic, slide);
+    let page = PageLayout::new(bounds);
+    hits.begin(page.body, state.list_scroll);
     if state.is_home() {
         dashboard::draw(frame, state, system_graphic);
+        page.footer(
+            frame,
+            hits,
+            &[
+                Hint("Tab / ←→ 选择"),
+                Key(Enter, "打开"),
+                Key(Char('/'), "搜索"),
+                Key(Char('?'), "帮助"),
+                Key(Char('q'), "退出"),
+            ],
+        );
     } else {
-        draw_body(frame, host, state);
+        draw_body(frame, hits, &page, host, state);
     }
     if let Some((text, pick)) = &state.palette {
-        search_popup(frame, host, state, text, *pick);
+        search_popup(frame, hits, host, state, text, *pick);
     }
 }
-fn draw_body(frame: &mut Frame, host: &Host, state: &State) {
-    let bounds = frame.area();
-    let width = dashboard::Layout::new(bounds.width, bounds.height)
-        .area
-        .width;
-    let area = Rect::new((bounds.width - width) / 2, 1, width, bounds.height - 1);
-    let top = 3;
-    let body = Rect {
-        height: area.height.saturating_sub(top + 3),
-        ..after(area, top)
-    };
-    let log_hint;
-    let hint = match &state.overlay {
+fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host, state: &State) {
+    let body = page.body;
+    let mut shortcuts = match &state.overlay {
         Overlay::Help => {
-            frame.render_widget(Paragraph::new("按键帮助\n\n↑↓ 或 j/k 选择操作\nTab 进入顶栏，←→ 选择栏目\n/ 搜索操作；日志中筛选已读取的行\nEnter 打开；更改系统状态前另按 y\nEsc 返回，不取消已发出的探测\nq 退出控制台"),body);
-            "按任意键返回"
+            frame.render_widget(Paragraph::new("按键帮助\n\n↑↓ 或 j/k 选择操作\nTab 进入顶栏，←→ 选择栏目\n/ 搜索操作；日志中筛选已读取的行\nEnter 打开；确认框默认取消，Tab 切换按钮\nEsc 返回，不取消已发出的探测\nq 退出控制台"),body);
+            vec![Key(Esc, "返回")]
         }
-        Overlay::Confirm(id) => {
+        Overlay::Confirm(id, confirm) => {
+            if state.route == Route::Home {
+                dashboard::draw(frame, state, false);
+            } else {
+                route(frame, hits, body, host, state);
+            }
             let target = id.module().map_or("主机", Module::name);
-            row(
+            let dialog = Dialog::open(
                 frame,
-                body,
-                0,
-                Line::styled(
-                    format!("{target} / {} · {}", id.label(), host.name),
-                    accent(),
-                ),
+                hits,
+                &format!("{target} / {}", id.label()),
+                62,
+                10,
+                None,
             );
             let mut impact = id.impact().unwrap_or("").to_owned();
             if matches!(id, Apply(_)) && host.system.ends_with("-darwin") {
                 impact.push_str(" 应用 Darwin 配置时也可能更新或清理 Homebrew 软件。");
             }
+            row(
+                frame,
+                dialog.body,
+                0,
+                Line::styled(host.name.clone(), bold()),
+            );
             frame.render_widget(
                 Paragraph::new(impact).wrap(Wrap { trim: false }),
-                after(body, 2),
+                after(dialog.body, 1),
             );
-            "y 确认执行   Esc 取消"
+            dialog.buttons(frame, hits, id.label(), *confirm);
+            return;
         }
         Overlay::Input => {
             row(frame, body, 0, Line::styled("Mihomo / 网络诊断", bold()));
@@ -434,16 +431,15 @@ fn draw_body(frame: &mut Frame, host: &Host, state: &State) {
                     .wrap(Wrap { trim: false }),
                 after(body, 7),
             );
-            "Enter 发送探测   Esc 取消"
+            vec![Key(Enter, "发送探测"), Key(Esc, "取消")]
         }
         Overlay::Subscriptions(panel) => {
-            route(frame, body, host, state);
-            services::subscriptions_popup(frame, panel);
-            "Esc 返回"
+            route(frame, hits, body, host, state);
+            services::subscriptions_popup(frame, hits, panel);
+            return;
         }
         Overlay::Reader(reader) if reader.origin.is_some() => {
-            log_hint = logs::reader(frame, body, reader);
-            &log_hint
+            logs::reader(frame, hits, body, reader)
         }
         Overlay::Reader(reader) => {
             row(frame, body, 0, Line::styled(reader.title.clone(), bold()));
@@ -460,9 +456,7 @@ fn draw_body(frame: &mut Frame, host: &Host, state: &State) {
             row(frame, body, 2, reader.notice.clone());
             let data = after(body, 3);
             let filtered = reader.matching();
-            let start = reader
-                .offset
-                .min(filtered.len().saturating_sub(data.height.into()));
+            let start = hits.reader_start(reader, filtered.len(), data.height);
             let end = (start + usize::from(data.height)).min(filtered.len());
             if filtered.is_empty() {
                 row(
@@ -482,30 +476,43 @@ fn draw_body(frame: &mut Frame, host: &Host, state: &State) {
                 row(frame, data, idx as u16, clean(line));
             }
             if reader.editing {
-                "Enter 应用筛选   Esc 结束输入"
+                vec![Key(Enter, "应用筛选"), Key(Esc, "结束输入")]
             } else {
-                "↑↓ 翻阅   / 筛选   空格 暂停/跟随   Esc 返回"
+                vec![Hint("↑↓ 翻阅"), Key(Char('/'), "筛选"), Key(Esc, "返回")]
             }
         }
         Overlay::None => {
-            route(frame, body, host, state);
-            row(frame, area, area.height - 3, state.note.clone());
+            route(frame, hits, body, host, state);
+            row(frame, page.notice, 0, state.note.clone());
             if state.route == Route::Logs {
-                "↑↓ 选择   Enter 查看"
+                vec![Hint("↑↓ 选择"), Key(Enter, "查看")]
             } else if state.route == Route::Module(Module::Mihomo, Tab::Overview) {
-                "↑↓ 选择   Enter 打开   r 刷新状态   Esc 返回"
+                vec![
+                    Hint("↑↓ 选择"),
+                    Key(Enter, "打开"),
+                    Key(Char('r'), "刷新状态"),
+                    Key(Esc, "返回"),
+                ]
             } else {
-                "↑↓ 选择   Enter 打开   / 找操作   Esc 返回"
+                vec![
+                    Hint("↑↓ 选择"),
+                    Key(Enter, "打开"),
+                    Key(Char('/'), "找操作"),
+                    Key(Esc, "返回"),
+                ]
             }
         }
     };
-    row(frame, area, area.height - 2, "─".repeat(width.into()));
-    let hint = if state.header_focus {
-        "顶栏   ←→ 选择   Enter 打开   Tab / Esc 返回内容".to_owned()
+    if state.job.is_some() {
+        shortcuts = vec![Hint("更新进行中")];
+    } else if state.header_focus && state.nav_enabled() {
+        shortcuts = vec![
+            Hint("顶栏   ←→ 选择"),
+            Key(Enter, "打开"),
+            Key(KeyCode::Tab, "返回内容"),
+        ];
     } else if state.nav_enabled() {
-        format!("{hint}   Tab 顶栏")
-    } else {
-        hint.to_owned()
-    };
-    row(frame, area, area.height - 1, hint);
+        shortcuts.push(Key(KeyCode::Tab, "顶栏"));
+    }
+    page.footer(frame, hits, &shortcuts);
 }

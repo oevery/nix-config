@@ -46,6 +46,25 @@ fn poll<T>(rx: &Receiver<Reply<T>>) -> Option<Reply<T>> {
         Err(TryRecvError::Disconnected) => Some(Err("后台任务已中断".into())),
     }
 }
+struct StatusQuery {
+    started: Instant,
+    reply: Receiver<Reply<Value>>,
+}
+impl StatusQuery {
+    fn start(work: impl FnOnce() -> Reply<Value> + Send + 'static) -> Self {
+        Self {
+            started: Instant::now(),
+            reply: spawn(work),
+        }
+    }
+    fn phase(&self, full: bool) -> Option<usize> {
+        let ms = self.started.elapsed().as_millis();
+        (ms >= 200).then_some(if full { (ms / 100 % 8) as usize } else { 0 })
+    }
+    fn result(&self) -> Option<Reply<Value>> {
+        poll(&self.reply)
+    }
+}
 fn enter() -> Reply<Display> {
     terminal::enable_raw_mode().map_err(|e| e.to_string())?;
     execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture).map_err(|e| e.to_string())?;
@@ -105,7 +124,7 @@ enum Outlet {
 enum Overlay {
     None,
     Help,
-    Confirm(ActionId),
+    Confirm(ActionId, bool),
     Input,
     Reader(Reader),
     Subscriptions(subscriptions::Panel),
@@ -126,6 +145,8 @@ struct UpdateJob {
 struct State {
     route: Route,
     focus: usize,
+    list_scroll: Option<usize>,
+    palette_scroll: Option<usize>,
     home_focus: usize,
     list_origin: Option<ActionId>,
     transition: Option<(Transition, Instant)>,
@@ -139,10 +160,11 @@ struct State {
     palette: Option<(String, usize)>,
     capacity: Option<(u64, u8)>,
     status: Value,
-    query: Option<Receiver<Reply<Value>>>,
+    query: Option<StatusQuery>,
     status_error: String,
     services: Option<Value>,
-    services_query: Option<Receiver<Reply<Value>>>,
+    refresh_services: bool,
+    services_query: Option<StatusQuery>,
     compact: bool,
     controls_open: bool,
     interface: String,
@@ -165,12 +187,19 @@ impl State {
             .as_ref()
             .is_some_and(|info| info.changes.is_some())
     }
+    fn content_query(&self) -> Option<&StatusQuery> {
+        match self.route {
+            Route::Services => self.services_query.as_ref(),
+            Route::Module(Module::Mihomo, Tab::Overview) => self.query.as_ref(),
+            _ => None,
+        }
+    }
     fn nav_enabled(&self) -> bool {
         self.job.is_none()
             && self.palette.is_none()
             && !matches!(
                 self.overlay,
-                Overlay::Confirm(_) | Overlay::Input | Overlay::Help | Overlay::Subscriptions(_)
+                Overlay::Confirm(..) | Overlay::Input | Overlay::Help | Overlay::Subscriptions(_)
             )
     }
     fn content_focused(&self) -> bool {
@@ -232,6 +261,7 @@ impl State {
     fn activate_nav(&mut self, target: dashboard::Target) {
         use dashboard::Target;
         if target == Target::Search {
+            self.palette_scroll = None;
             self.palette = Some((String::new(), 0));
             return;
         }
@@ -330,7 +360,7 @@ impl State {
     }
     fn refresh(&mut self) {
         self.status_error.clear();
-        self.query = Some(spawn(|| {
+        self.query = Some(StatusQuery::start(|| {
             let data = output("mihomoctl", &["status", "--json"])
                 .map_err(|err| format!("{err}；请确认使用配套新版 mihomoctl"))?;
             let parsed: Value =
@@ -357,7 +387,7 @@ impl State {
             self.refresh();
         }
         if next == Route::Services {
-            self.services = None;
+            self.refresh_services = self.services_query.is_none();
             self.query = None;
             self.status = Value::Null;
         }
@@ -366,6 +396,7 @@ impl State {
             self.capacity = store_space();
         }
         self.route = next;
+        self.list_scroll = None;
         self.home_target = next.section();
         self.header_focus = false;
         if next == Route::Home {
@@ -416,7 +447,7 @@ impl State {
             return Ok(());
         }
         if !confirmed && action.impact().is_some() {
-            self.overlay = Overlay::Confirm(action);
+            self.overlay = Overlay::Confirm(action, false);
             return Ok(());
         }
         match action {
@@ -552,12 +583,12 @@ impl State {
     }
     fn tick(&mut self, host: &Host, display: &mut Display) -> Reply<bool> {
         let mut dirty = false;
-        if self.route == Route::Services && self.services.is_none() && self.services_query.is_none()
-        {
+        if self.route == Route::Services && self.refresh_services {
             let host = host.clone();
-            self.services_query = Some(spawn(move || Ok(host.status())));
+            self.refresh_services = false;
+            self.services_query = Some(StatusQuery::start(move || Ok(host.status())));
         }
-        if let Some(result) = self.services_query.as_ref().and_then(poll) {
+        if let Some(result) = self.services_query.as_ref().and_then(StatusQuery::result) {
             let snapshot = result.unwrap_or(Value::Null);
             if self.route == Route::Services {
                 self.status = snapshot["services"]["mihomo"].clone();
@@ -566,7 +597,7 @@ impl State {
             self.services_query = None;
             dirty = true;
         }
-        if let Some(result) = self.query.as_ref().and_then(poll) {
+        if let Some(result) = self.query.as_ref().and_then(StatusQuery::result) {
             let initial_detail = self.route == Route::Module(Module::Mihomo, Tab::Overview)
                 && self.status.is_null()
                 && self.focus == 0
@@ -722,8 +753,15 @@ fn run_privileged_or_check(action: ActionId) -> Reply<String> {
 fn shift(focus: usize, delta: isize, len: usize) -> usize {
     (focus as isize + delta).rem_euclid(len.max(1) as isize) as usize
 }
-fn key(state: &mut State, host: &Host, display: &mut Display, code: KeyCode) -> Reply<bool> {
+fn key(
+    state: &mut State,
+    host: &Host,
+    display: &mut Display,
+    hits: &view::Hits,
+    code: KeyCode,
+) -> Reply<bool> {
     if let Some((mut text, mut pick)) = state.palette.take() {
+        state.palette_scroll = None;
         let found = state.search(host, &text);
         match code {
             KeyCode::Esc => return Ok(true),
@@ -811,9 +849,9 @@ fn key(state: &mut State, host: &Host, display: &mut Display, code: KeyCode) -> 
             state.overlay = Overlay::None;
             return Ok(true);
         }
-        Overlay::Confirm(action) => {
+        Overlay::Confirm(action, focus) => {
             let selected = *action;
-            match code {
+            match view::confirmation_key(focus, code) {
                 KeyCode::Esc | KeyCode::Char('n') => state.overlay = Overlay::None,
                 KeyCode::Char('y') => {
                     state.overlay = Overlay::None;
@@ -877,30 +915,10 @@ fn key(state: &mut State, host: &Host, display: &mut Display, code: KeyCode) -> 
                             reader.offset = 0;
                         }
                     }
-                    KeyCode::Up | KeyCode::PageUp if !reader.tail_view => {
-                        reader.offset =
-                            reader
-                                .offset
-                                .saturating_sub(if code == KeyCode::Up { 1 } else { 10 });
-                    }
-                    KeyCode::Down | KeyCode::PageDown if !reader.tail_view => {
-                        reader.offset = (reader.offset
-                            + if code == KeyCode::Down { 1 } else { 10 })
-                        .min(reader.matching().len().saturating_sub(1));
-                    }
-                    KeyCode::Up | KeyCode::PageUp => {
-                        reader.offset = (reader.offset + if code == KeyCode::Up { 1 } else { 10 })
-                            .min(reader.matching().len().saturating_sub(1));
-                        if reader.live() {
-                            reader.paused = true;
-                        }
-                    }
-                    KeyCode::Down | KeyCode::PageDown => {
-                        reader.offset =
-                            reader
-                                .offset
-                                .saturating_sub(if code == KeyCode::Down { 1 } else { 10 })
-                    }
+                    KeyCode::Up => reader.scroll_to(hits.moved(-1), hits.max_scroll),
+                    KeyCode::Down => reader.scroll_to(hits.moved(1), hits.max_scroll),
+                    KeyCode::PageUp => reader.scroll_to(hits.moved(-10), hits.max_scroll),
+                    KeyCode::PageDown => reader.scroll_to(hits.moved(10), hits.max_scroll),
                     _ => {}
                 }
             }
@@ -968,8 +986,18 @@ fn key(state: &mut State, host: &Host, display: &mut Display, code: KeyCode) -> 
                 .step(if backwards { -1 } else { 1 }, state.has_changes());
         }
         KeyCode::Enter if state.is_home() => state.activate_nav(state.home_target),
-        KeyCode::Up | KeyCode::Char('k') => state.focus = shift(state.focus, -1, items.len()),
-        KeyCode::Down | KeyCode::Char('j') => state.focus = shift(state.focus, 1, items.len()),
+        KeyCode::Up | KeyCode::Char('k') => {
+            state.list_scroll = None;
+            state.focus = shift(state.focus, -1, items.len());
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            state.list_scroll = None;
+            state.focus = shift(state.focus, 1, items.len());
+        }
+        KeyCode::Enter
+            if state.route == Route::Module(Module::Mihomo, Tab::Overview)
+                && state.status.is_null()
+                && state.query.is_some() => {}
         KeyCode::Enter => {
             if let Some(id) = items.get(state.focus) {
                 state.dispatch(*id, host, display, false)?;
@@ -1023,6 +1051,8 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
     let mut state = State {
         route: Route::Home,
         focus: 0,
+        list_scroll: None,
+        palette_scroll: None,
         home_focus: 0,
         list_origin: None,
         transition: None,
@@ -1041,6 +1071,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         query: None,
         status_error: String::new(),
         services: None,
+        refresh_services: false,
         services_query: None,
         compact: width < 104,
         controls_open: false,
@@ -1070,6 +1101,9 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         _ => None,
     }
     .map(|effect| (effect, Instant::now()));
+    let mut hits = view::Hits::default();
+    let mut drawn_size = None;
+    let mut loading_frame = None;
     let mut dirty = true;
     loop {
         dirty |= state.tick(host, &mut display)?;
@@ -1101,6 +1135,12 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         if active.is_none() && state.transition.take().is_some() {
             dirty = true;
         }
+        let loading = state
+            .content_query()
+            .filter(|_| matches!(state.overlay, Overlay::None) && state.palette.is_none())
+            .and_then(|query| query.phase(full_motion));
+        dirty |= loading != loading_frame;
+        loading_frame = loading;
         let animation = active.is_some()
             || (matches!(state.route, Route::Module(Module::Mihomo, Tab::Diagnostics))
                 && full_motion
@@ -1115,28 +1155,25 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
             }
             let brand = badge.visible_candidate(
                 view::fits(rect.width, rect.height)
+                    && state.palette.is_none()
+                    && !matches!(
+                        state.overlay,
+                        Overlay::Confirm(..) | Overlay::Subscriptions(_)
+                    )
                     && !matches!(
                         active,
                         Some((Transition::Startup | Transition::ReducedStartup, _))
                     ),
             );
-            let system = brand
-                && homepage
-                && (state.palette.is_none()
-                    || !view::popup_rect(ratatui::layout::Rect::new(
-                        0,
-                        0,
-                        rect.width,
-                        rect.height,
-                    ))
-                    .intersects(layout.graphic_badge()));
+            let system = brand && homepage;
             display
                 .draw(|frame| {
                     let slide = match active {
                         Some((Transition::Section(from), p)) => Some((from, p)),
                         _ => None,
                     };
-                    view::draw(frame, host, &state, brand, system, slide);
+                    drawn_size = Some(frame.area());
+                    view::draw(frame, host, &state, &mut hits, brand, system, slide);
                     if view::fits(frame.area().width, frame.area().height) {
                         match active {
                             Some((Transition::Startup, p)) => dashboard::arrival(frame, p),
@@ -1162,8 +1199,14 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 .map_err(|err| err.to_string())?;
             dirty = false;
         }
-        if !event::poll(Duration::from_millis(if animation { 30 } else { 180 }))
-            .map_err(|e| e.to_string())?
+        if !event::poll(Duration::from_millis(if animation {
+            30
+        } else if loading.is_some() && full_motion {
+            100
+        } else {
+            180
+        }))
+        .map_err(|e| e.to_string())?
         {
             continue;
         }
@@ -1177,21 +1220,70 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 dirty = true;
                 continue;
             }
-            Event::Mouse(click)
-                if state.nav_enabled()
-                    && view::fits(size.width, size.height)
-                    && click.kind == MouseEventKind::Down(MouseButton::Left) =>
-            {
-                state.transition = None;
-                dirty = true;
-                if let Some(target) = dashboard::Layout::new(size.width, size.height).hit(
-                    click.column,
-                    click.row,
-                    homepage && state.has_changes(),
-                ) {
-                    state.activate_nav(target);
+            Event::Mouse(click) if view::fits(size.width, size.height) && state.job.is_none() => {
+                let current = display.size().map_err(|e| e.to_string())?;
+                if !drawn_size.is_some_and(|rect| {
+                    rect.width == current.width && rect.height == current.height
+                }) {
+                    dirty = true;
+                    continue;
                 }
-                continue;
+                let hit = hits.at(click.column, click.row);
+                if click.kind == MouseEventKind::Down(MouseButton::Left) {
+                    state.transition = None;
+                }
+                let code = match (click.kind, hit) {
+                    (MouseEventKind::Down(MouseButton::Left), Some(view::Hit::Item(index))) => {
+                        if let Some((_, pick)) = &mut state.palette {
+                            *pick = index;
+                        } else if let Overlay::Subscriptions(panel) = &mut state.overlay {
+                            panel.focus = index;
+                        } else {
+                            state.focus = index;
+                            state.header_focus = false;
+                        }
+                        Some(KeyCode::Enter)
+                    }
+                    (MouseEventKind::Down(MouseButton::Left), Some(view::Hit::Key(code))) => {
+                        Some(code)
+                    }
+                    (MouseEventKind::ScrollUp | MouseEventKind::ScrollDown, _) => {
+                        let delta = if click.kind == MouseEventKind::ScrollUp {
+                            -3
+                        } else {
+                            3
+                        };
+                        let Some(start) = hits.wheel(click.column, click.row, delta) else {
+                            continue;
+                        };
+                        if state.palette.is_some() {
+                            state.palette_scroll = Some(start);
+                        } else {
+                            match &mut state.overlay {
+                                Overlay::Reader(reader) => reader.scroll_to(start, hits.max_scroll),
+                                Overlay::Subscriptions(panel) => panel.scroll = Some(start),
+                                Overlay::None => state.list_scroll = Some(start),
+                                _ => continue,
+                            }
+                        }
+                        None
+                    }
+                    (MouseEventKind::Down(MouseButton::Left), None) if state.nav_enabled() => {
+                        if let Some(target) = dashboard::Layout::new(current.width, current.height)
+                            .hit(click.column, click.row, homepage && state.has_changes())
+                        {
+                            state.activate_nav(target);
+                        }
+                        None
+                    }
+                    _ => continue,
+                };
+                if let Some(code) = code {
+                    if !key(&mut state, host, &mut display, &hits, code)? {
+                        break;
+                    }
+                }
+                dirty = true;
             }
             Event::Key(pressed) => {
                 if pressed.kind != KeyEventKind::Press {
@@ -1206,7 +1298,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                     }
                     continue;
                 }
-                if !key(&mut state, host, &mut display, pressed.code)? {
+                if !key(&mut state, host, &mut display, &hits, pressed.code)? {
                     break;
                 }
             }

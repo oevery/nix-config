@@ -13,6 +13,8 @@ pub(super) struct Panel {
     #[serde(skip)]
     pub focus: usize,
     #[serde(skip)]
+    pub scroll: Option<usize>,
+    #[serde(skip)]
     pub mode: Mode,
     #[serde(skip)]
     pub notice: String,
@@ -23,6 +25,7 @@ pub(super) enum Mode {
     List,
     Name(String),
     Confirm {
+        confirm: bool,
         remove: bool,
         id: u64,
     },
@@ -86,6 +89,10 @@ impl Panel {
     }
 
     pub fn key(&mut self, code: KeyCode, display: &mut Display) -> Reply<Effect> {
+        let code = match &mut self.mode {
+            Mode::Confirm { confirm, .. } => view::confirmation_key(confirm, code),
+            _ => code,
+        };
         let selected = self.subscriptions.get(self.focus).map(|entry| entry.id);
         let result = match (&mut self.mode, code) {
             (Mode::List, KeyCode::Esc) => return Ok(Effect::Close),
@@ -94,6 +101,7 @@ impl Panel {
                 return Ok(Effect::Stay);
             }
             (Mode::List, KeyCode::Down | KeyCode::Up) => {
+                self.scroll = None;
                 self.focus = shift(
                     self.focus,
                     if code == KeyCode::Down { 1 } else { -1 },
@@ -116,7 +124,11 @@ impl Panel {
                         }
                         .into();
                     } else {
-                        self.mode = Mode::Confirm { remove, id };
+                        self.mode = Mode::Confirm {
+                            remove,
+                            id,
+                            confirm: false,
+                        };
                     }
                 }
                 return Ok(Effect::Stay);
@@ -144,7 +156,7 @@ impl Panel {
                     Ok("已添加订阅，未应用或切换".into())
                 })?
             }
-            (Mode::Confirm { remove, id }, KeyCode::Char('y')) => terminal(display, || {
+            (Mode::Confirm { remove, id, .. }, KeyCode::Char('y')) => terminal(display, || {
                 if *remove {
                     invoke(&["subscription", "remove", "--id", &id.to_string()], None)?;
                     Ok("已移除订阅".into())

@@ -68,6 +68,16 @@ impl Reader {
     pub fn live(&self) -> bool {
         self.child.is_some()
     }
+    pub fn scroll_to(&mut self, start: usize, maximum: usize) {
+        if self.tail_view {
+            self.offset = maximum - start;
+            if self.offset > 0 && self.live() {
+                self.paused = true;
+            }
+        } else {
+            self.offset = start;
+        }
+    }
     pub fn logs(origin: LogOrigin) -> Self {
         let mut reader = Self::new(String::new());
         reader.tail_view = true;

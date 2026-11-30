@@ -361,6 +361,7 @@ struct Sampler {
     system: System,
     networks: Networks,
     previous: Option<Instant>,
+    needs_second_sample: bool,
     counters: Option<(String, u64, u64)>,
     disk_counters: Option<(String, u64, u64)>,
 }
@@ -414,6 +415,7 @@ impl Sampler {
             .replace(now)
             .map(|prev| now.duration_since(prev))
             .filter(|d| *d >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL && *d < Duration::from_secs(8));
+        self.needs_second_sample = elapsed.is_none();
         let disk_rates = rates(self.disk_counters.as_ref(), disk.as_ref(), elapsed);
         self.disk_counters = disk;
         let rates = rates(self.counters.as_ref(), counters.as_ref(), elapsed);
@@ -452,6 +454,7 @@ impl Sampler {
 pub(super) struct Overview {
     pub identity: Option<Identity>,
     pub resources: Resources,
+    pub last_cpu: Option<(f64, Instant)>,
     pub traffic: VecDeque<(f64, f64)>,
     identity_rx: Option<Receiver<Reply<Identity>>>,
     sampler: Option<Sampler>,
@@ -463,6 +466,7 @@ impl Overview {
         Self {
             identity: None,
             resources: Resources::default(),
+            last_cpu: None,
             traffic: VecDeque::new(),
             identity_rx: Some(spawn(|| Ok(Identity::collect()))),
             sampler: Some(Sampler::default()),
@@ -493,10 +497,17 @@ impl Overview {
                 }
                 self.traffic.push_back(point);
             }
+            if let Some(sample) = resources.cpu.zip(sampler.previous) {
+                self.last_cpu = Some(sample);
+            }
+            self.next = if sampler.needs_second_sample {
+                sampler.previous.unwrap_or_else(Instant::now) + sysinfo::MINIMUM_CPU_UPDATE_INTERVAL
+            } else {
+                Instant::now() + Duration::from_secs(3)
+            };
             self.resources = resources;
             self.sampler = Some(sampler);
             self.reading = None;
-            self.next = Instant::now() + Duration::from_secs(3);
             dirty = true;
         }
         if Instant::now() >= self.next {
