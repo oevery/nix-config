@@ -202,7 +202,7 @@ fn path(frame: &mut Frame, area: Rect, state: &State) {
     let line = (0..width)
         .map(|col| {
             let ch = if col == pos(first) {
-                if state.status["running"].as_bool() == Some(true) {
+                if state.mihomo_value()["running"].as_bool() == Some(true) {
                     "●"
                 } else {
                     "○"
@@ -249,14 +249,20 @@ fn path(frame: &mut Frame, area: Rect, state: &State) {
             );
         }
     }
+    let snapshot = &state.services[&Module::Mihomo];
+    let source = if snapshot.error.is_some() && !snapshot.value.is_null() {
+        "上次读取："
+    } else {
+        ""
+    };
     row(
         frame,
         area,
         3,
         format!(
-            "进程 {}   配置指定：{}",
-            flag(&state.status, "running", "运行", "停止"),
-            state.hinted.as_deref().unwrap_or("未提供")
+            "{source}进程 {}   配置指定：{}",
+            flag(&snapshot.value, "running", "运行", "停止"),
+            snapshot.value["tun_device"].as_str().unwrap_or("未提供")
         ),
     );
     let (text, style) = match &state.outlet {
@@ -355,7 +361,7 @@ pub(super) fn authorization(frame: &mut Frame, title: &str) {
         0,
         Line::styled(title.to_owned(), bold()),
     );
-    row(frame, dialog.body, 1, "如需授权，请按系统提示操作。");
+    row(frame, dialog.body, 1, "请按 sudo 提示完成授权。");
     row(frame, dialog.footer, 0, "Ctrl+C 中断");
     frame.set_cursor_position((dialog.body.x, dialog.body.y + 3));
 }
@@ -385,7 +391,12 @@ fn search_popup(
                 .module()
                 .map(|module| format!("{} · ", module.name()))
                 .unwrap_or_default();
-            format!("{}  /  {module}{}", id.section().label(), id.label())
+            let mut label = format!("{}  /  {module}{}", id.section().label(), id.label());
+            if let Some(hint) = state.control_hint(id) {
+                label.push_str(" · ");
+                label.push_str(hint);
+            }
+            label
         })
         .collect::<Vec<_>>();
     if results.is_empty() {
@@ -412,11 +423,16 @@ pub(super) fn draw(
     let bounds = frame.area();
     if !fits(bounds.width, bounds.height) {
         row(frame, bounds, 0, "请放大到至少 80×24");
-        let hint = match &state.job {
-            Some(job) if job.steps[job.index].interactive() => "更新仍在执行 · Ctrl+C 中断",
-            Some(_) => "更新仍在执行",
-            None if state.checking_host() => "主机检查仍在执行 · Ctrl+C 中断",
-            None => "q 退出；其他操作已暂停",
+        let hint = if let Some((operation, task)) = &state.privileged {
+            row(frame, bounds, 2, format!("{}中…", operation.title()));
+            task.hint()
+        } else {
+            match &state.job {
+                Some(job) if job.steps[job.index].interactive() => "更新仍在执行 · Ctrl+C 中断",
+                Some(_) => "更新仍在执行",
+                None if state.checking_host() => "主机检查仍在执行 · Ctrl+C 中断",
+                None => "q 退出；其他操作已暂停",
+            }
         };
         row(frame, bounds, 1, hint);
         return;
@@ -480,6 +496,9 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
                 Paragraph::new(impact).wrap(Wrap { trim: false }),
                 after(dialog.body, 1),
             );
+            if let Some(hint) = state.control_hint(*id) {
+                row(frame, dialog.body, dialog.body.height - 1, hint);
+            }
             dialog.buttons(frame, hits, id.label(), *confirm);
             return;
         }
@@ -496,7 +515,7 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
         }
         Overlay::Subscriptions(panel) => {
             route(frame, hits, body, host, state);
-            services::subscriptions_popup(frame, hits, panel);
+            services::subscriptions_popup(frame, hits, panel, state.privileged.as_ref());
             return;
         }
         Overlay::Reader(reader) if reader.origin.is_some() => {
@@ -549,7 +568,18 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
         }
         Overlay::None => {
             route(frame, hits, body, host, state);
-            row(frame, page.notice, 0, state.note.clone());
+            let notice = if state.note.is_empty()
+                && state.route == Route::Module(Module::Mihomo, Tab::Overview)
+            {
+                match state.service_runs.get(&Module::Mihomo) {
+                    Some(ServiceRun::Finished(_, Ok(text))) => text.clone(),
+                    Some(ServiceRun::Finished(_, Err(reason))) => format!("× {reason}"),
+                    _ => String::new(),
+                }
+            } else {
+                state.note.clone()
+            };
+            row(frame, page.notice, 0, notice);
             if state.route == Route::Logs {
                 vec![Hint("↑↓ 选择"), Key(Enter, "查看")]
             } else if state.route == Route::Module(Module::Mihomo, Tab::Overview) {
@@ -569,7 +599,9 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
             }
         }
     };
-    if state.checking_host() {
+    if let Some((_, task)) = &state.privileged {
+        shortcuts = vec![Hint(task.hint())];
+    } else if state.checking_host() {
         shortcuts = vec![Hint("Ctrl+C 中断主机检查")];
     } else if let Some(job) = &state.job {
         shortcuts = if job.steps[job.index].interactive() {

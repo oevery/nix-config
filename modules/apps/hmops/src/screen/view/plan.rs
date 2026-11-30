@@ -138,6 +138,8 @@ pub(super) fn draw(
                 "  {used}% · 可用 {:.1} GiB",
                 available as f64 / 1_048_576.0
             )));
+        } else if state.capacity_query.is_some() {
+            volume.push(Span::raw("读取中…"));
         } else {
             volume.push(Span::raw("可用空间未知"));
         }

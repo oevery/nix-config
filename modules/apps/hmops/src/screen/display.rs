@@ -65,30 +65,7 @@ impl Display {
         Ok(())
     }
 
-    fn wait_for_return(&self) -> io::Result<()> {
-        eprintln!("按 Enter 返回 hmops。\r");
-        while !self.interrupted() {
-            if !event::poll(Duration::from_millis(180))? {
-                continue;
-            }
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press
-                    && (key.code == KeyCode::Enter
-                        || (key.code == KeyCode::Char('c')
-                            && key.modifiers.contains(KeyModifiers::CONTROL)))
-                {
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn authorize<T>(
-        &mut self,
-        title: &str,
-        work: impl FnOnce() -> Reply<T>,
-    ) -> io::Result<Reply<T>> {
+    pub fn authorize<T>(&mut self, title: &str, work: impl FnOnce() -> T) -> io::Result<(T, bool)> {
         let raw = tcgetattr(io::stdin())?;
         let mut mode = self.cooked.clone();
         mode.local_modes
@@ -102,21 +79,9 @@ impl Display {
         let result = work();
         tcsetattr(io::stdin(), OptionalActions::Flush, &raw)?;
         let interrupted = self.interrupted();
-        if !interrupted {
-            if let Err(reason) = &result {
-                eprintln!("\r\n{reason}\r");
-                self.wait_for_return()?;
-            }
-        }
         self.mouse(true)?;
         self.ui.clear()?;
-        Ok(result.map_err(|reason| {
-            if interrupted {
-                format!("操作已中断：{reason}")
-            } else {
-                reason
-            }
-        }))
+        Ok((result, interrupted))
     }
 }
 

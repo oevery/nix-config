@@ -13,21 +13,49 @@ from pathlib import Path
 
 BINARY = Path(os.environ.get("HMOPS_TEST_BIN", Path(__file__).resolve().parents[1] / "target/debug/hmops")).resolve()
 CONTROLLER = """#!/bin/sh
+if test "$1" = --hmops-auth; then
+    mode=$2; shift 2
+    if test -e "$HOME/require-auth"; then
+        if test "$mode" = cached; then echo 'sudo: a password is required' >&2; exit 1; fi
+        printf 'fixture-auth> ' > /dev/tty
+        IFS= read -r reply < /dev/tty && test "$reply" = 'fixture-pass' || exit 1
+        rm "$HOME/require-auth"
+    fi
+    if test "$1 $2" = 'subscription add'; then IFS= read -r url || exit 2; fi
+    while test -e "$HOME/hold-auth"; do sleep .03; done
+    echo HMOPS-AUTHORIZED
+    test "$(dd bs=1 count=1 2>/dev/null)" = G || exit 130
+fi
 case "$*" in
   'status --json')
+    echo read >> "$HOME/status-calls"
     while test -e "$HOME/hold-status"; do sleep 0.03; done
     cat "$HOME/status";;
   'subscription list --json')
-    if test -e "$HOME/require-auth"; then
-      printf 'fixture-auth> ' > /dev/tty
-      IFS= read -r reply < /dev/tty && test "$reply" = 'fixture-pass' || exit 1
-    fi
+    while test -e "$HOME/hold-subscriptions"; do sleep .03; done
     cat "$HOME/subscriptions";;
   'subscription add --stdin -- sample')
-    IFS= read -r url && test "$url" = 'https://example.invalid/fixture-only' || exit 2
+    test "$url" = 'https://example.invalid/fixture-only' || exit 2
     touch "$HOME/added";;
   'subscription remove --id 43')
-    echo '未找到指定订阅' >&2; exit 1;;
+    echo 'mihomoctl: 未找到指定订阅' >&2; exit 1;;
+  'subscription use --id 43 --json')
+    cat "$HOME/use-receipt";;
+  'stop')
+    echo stop >> "$HOME/applied"
+    echo '{"state":"stopped","autostart":true}' > "$HOME/status";;
+  'config update --json')
+    echo update >> "$HOME/applied"
+    if test -e "$HOME/wait-interrupt"; then
+        echo $$ > "$HOME/controller-pid"
+        test "$(dd bs=1 count=1 2>/dev/null)" = "$(printf '\\003')" || exit 2
+        exit 130
+    fi
+    while test -e "$HOME/hold-update"; do sleep .03; done
+    echo '{"message":"配置已更新"}';;
+  'restart')
+    echo restart >> "$HOME/applied"
+    echo 'sudo: a password is required' >&2; exit 1;;
   'logs -n 100 -f')
     exec 3<> "$HOME/release"
     echo $$ >> "$HOME/follows"
@@ -196,7 +224,7 @@ esac
         ctl.write_text("""#!/bin/sh
 case "$2" in
   start) exit 0;;
-  show) read -r state < "$HOME/release";;
+  show) read -r state < "$HOME/release"; test "$state" != error || exit 1;;
   *) exit 2;;
 esac
 echo LoadState=loaded
@@ -221,6 +249,9 @@ else echo ActiveState=inactive; echo SubState=dead; fi
         # The outstanding read predates the start. Only the next read sees it.
         os.write(release, b"dead\nrunning\n")
         self.see("服务状态  运行中", "SubState=running", "➤ 启动服务")
+        self.click("查询服务状态")
+        os.write(release, b"error\n")
+        self.see("运行中 · 上次读取", "状态查询失败", "启动服务 · 已完成")
 
     def test_host_check_interrupt_output_and_retry(self):
         hc = self.root / "hc"
@@ -342,14 +373,22 @@ exit 7
         self.click("➤ Mihomo")
         frame = self.see("服务 / Mihomo", "正在读取服务状态")
         self.assertNotIn("开机自启", frame)
+        self.keys("/", "刷新状态", "Enter")
+        self.keys("/", "刷新状态", "Enter")
         hold.unlink()
         self.see("运行中", "开机自启")
+        self.assertEqual((self.root / "status-calls").read_text().splitlines(), ["read"])
         hold.touch()
-        self.set_status("stopped")
+        (self.root / "status").write_text(json.dumps({"state": "stopped", "running": False, "tun_device": "tun0"}))
         self.keys("r")
         self.see("正在刷新服务状态", "运行中", "开机自启")
         hold.unlink()
         self.see("已停止", "开机自启")
+        (self.root / "status").write_text("invalid")
+        self.keys("r")
+        self.see("状态查询失败")
+        self.keys("/", "打开网络诊断", "Enter")
+        self.see("上次读取：进程 停止", "配置指定：tun0")
 
     def test_modal_mouse_and_confirmation_focus(self):
         prefix = "同名订阅" * 10
@@ -455,11 +494,9 @@ exit 7
             else:
                 self.keys("fixture-pass" if response == "accepted" else "wrong", "Enter")
                 if response == "rejected":
-                    frame = self.see("按 Enter 返回 hmops")
+                    frame = self.see("mihomoctl 操作未成功", "➤ 管理订阅")
                     self.assertEqual(self.tmux("display-message", "-pt", "fixture", "#{alternate_on}").strip(), "1")
                     self.assertNotIn("wrong", frame)
-                    self.keys("C-c")
-                    self.see("控制器操作未成功")
                 else:
                     self.see("没有可显示的订阅")
 
@@ -487,9 +524,13 @@ exit 7
                 self.see("没有可显示的订阅")
                 self.assertFalse((self.root / "added").exists())
             else:
+                hold = self.root / "hold-subscriptions"
+                hold.touch()
                 self.keys("C-c")
                 self.click("[↵] 添加")
-                self.see("已添加订阅，未应用或切换")
+                self.see("已添加订阅，未应用或切换", "正在刷新列表")
+                hold.unlink()
+                self.see("已添加订阅，未应用或切换", "[r] 刷新")
                 self.assertTrue((self.root / "added").exists())
 
     def test_failed_subscription_change_can_refresh_in_place(self):
@@ -500,14 +541,128 @@ exit 7
         self.click("管理订阅")
         self.click("[ 管理订阅 ]")
         self.see("#43")
+        gate = self.root / "hold-auth"
+        gate.touch()
+        self.keys("d", "y")
+        self.see("移除订阅中")
+        self.keys("C-c")
+        self.see("已请求中断")
+        gate.unlink()
+        self.see("操作已中断", "➤ #43", "[d] 移除")
         data.write_text(json.dumps({"active_id": 8, "subscriptions": [{"id": 8, "name": "current"}]}))
         self.click("[d] 移除")
         self.click("[ 移除订阅 ]")
-        self.see("未找到指定订阅", "按 Enter 返回 hmops")
+        self.see("未找到指定订阅", "按 r 刷新列表", "➤ #43")
         self.keys("Enter")
-        self.assertNotIn("#43", self.see("按 r 刷新列表"))
         self.click("[r] 刷新")
-        self.see("#8", "当前  current")
+        self.see("#8", "当前  current", "移除订阅失败：未找到指定订阅")
+
+    def test_subscription_refresh_error_remains_visible_with_long_receipt(self):
+        data = self.root / "subscriptions"
+        name = "备用订阅" * 20
+        data.write_text(json.dumps({"subscriptions": [{"id": 43, "name": name}]}))
+        (self.root / "use-receipt").write_text(json.dumps({"message": f"配置无变化。 当前订阅：{name}（#43）。"}))
+        self.start(80, 24)
+        self.services()
+        self.click("管理订阅")
+        self.click("[ 管理订阅 ]")
+        self.see("➤ #43")
+        self.keys("Enter")
+        data.write_text("invalid")
+        self.click("[ 应用订阅 ]")
+        self.see("列表未刷新：无法解析订阅列表", "配置无变化", "[r] 刷新")
+        data.write_text(json.dumps({"active_id": 43, "subscriptions": [{"id": 43, "name": name}]}))
+        self.keys("r")
+        self.see("当前", "配置无变化", "[a] 添加")
+
+    def test_stop_requires_go_ahead_and_fresh_status_for_next_control(self):
+        self.set_status("running")
+        self.start(104, 28)
+        self.services()
+        gate = self.root / "hold-auth"
+        gate.touch()
+        self.click("停止服务")
+        self.click("[ 停止服务 ]")
+        self.see("停止服务中")
+        self.keys("C-c")
+        self.see("已请求中断")
+        gate.unlink()
+        self.see("操作已中断", "中断当前代理连接")
+        self.assertFalse((self.root / "applied").exists())
+
+        hold = self.root / "hold-status"
+        hold.touch()
+        self.keys("Enter", "y")
+        self.see("操作完成", "等待状态刷新", "➤ 停止服务")
+        self.click("重启服务")
+        self.keys("Enter")
+        self.see("操作完成", "等待状态刷新", "➤ 停止服务")
+        (self.root / "status").write_text("invalid")
+        hold.unlink()
+        self.see("操作完成", "状态查询失败", "运行中", "请先刷新状态")
+        self.keys("Enter")
+        self.set_status("stopped")
+        self.keys("r")
+        frame = self.see("操作完成", "➤ 启动服务")
+        self.assertNotIn("等待状态刷新", frame)
+        self.assertEqual((self.root / "applied").read_text().splitlines(), ["stop"])
+
+    def test_mihomo_auth_returns_to_operation_after_password(self):
+        self.set_status("running")
+        (self.root / "require-auth").touch()
+        hold = self.root / "hold-update"
+        hold.touch()
+        self.start(104, 24)
+        self.services()
+        self.click("更新当前配置")
+        self.click("[ 更新当前配置 ]")
+        self.see("系统授权", "fixture-auth>")
+        self.keys("fixture-pass", "Enter")
+        self.see("➤ 更新当前配置", "更新当前配置中")
+        self.keys("Enter")
+        self.tmux("resize-window", "-t", "fixture", "-x", "64", "-y", "18")
+        self.see("请放大", "更新当前配置中", "Ctrl+C 中断")
+        self.keys("C-c")
+        self.see("已请求中断，等待操作结束")
+        hold.unlink()
+        self.tmux("resize-window", "-t", "fixture", "-x", "104", "-y", "24")
+        self.see("配置已更新", "重新启动代理进程")
+        self.click("重启服务")
+        self.click("[ 重启服务 ]")
+        self.see("➤ 重启服务", "mihomoctl 操作未成功")
+        self.assertEqual((self.root / "applied").read_text().splitlines(), ["update", "restart"])
+
+    def test_mihomo_interrupt_and_resize(self):
+        self.set_status("running")
+        (self.root / "require-auth").touch()
+        (self.root / "wait-interrupt").touch()
+        self.start(104, 28)
+        self.services()
+        self.click("重启服务")
+        self.click("[ 重启服务 ]")
+        self.see("fixture-auth>")
+        self.tmux("resize-window", "-t", "fixture", "-x", "80", "-y", "28")
+        self.keys("C-c")
+        self.see("操作已中断", "➤ 重启服务")
+
+        for cached in (False, True):
+            with self.subTest(cached=cached):
+                self.click("更新当前配置")
+                self.click("[ 更新当前配置 ]")
+                if not cached:
+                    self.see("fixture-auth>")
+                    self.keys("fixture-pass", "Enter")
+                self.see("更新当前配置中", "Ctrl+C 中断")
+                pid_file = self.root / "controller-pid"
+                deadline = time.monotonic() + 5
+                while not pid_file.exists() and time.monotonic() < deadline:
+                    time.sleep(.03)
+                pid = int(pid_file.read_text())
+                pid_file.unlink()
+                self.keys("C-c")
+                self.see("操作已中断", "➤ 更新当前配置")
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
 
     def test_sigint_exits_idle_console(self):
         self.start(80, 24)
@@ -617,6 +772,42 @@ Path(sys.argv[1]).write_text(data.hex())
         self.assertNotIn("record-A", self.see("已暂停", "log-37"))
         self.click("[空格] 恢复")
         self.see("跟随中", "record-A")
+
+    def test_leave_slow_plan_and_diff_reads(self):
+        (self.root / ".config/home-manager").mkdir(parents=True)
+        hold = self.root / "hold-reads"
+        hold.touch()
+        self.addCleanup(hold.unlink, missing_ok=True)
+        for name, output in (("df", "volume 100 50 50 50% /"), ("git", "old-diff")):
+            script = self.root / name
+            guard = 'test "$1" = diff || exec /usr/bin/git "$@"' if name == "git" else ""
+            script.write_text(f'''#!/bin/sh
+{guard}
+echo read >> "$HOME/{name}-calls"
+while test -e "$HOME/hold-reads"; do sleep .03; done
+echo "{output}"
+''')
+            script.chmod(0o700)
+        self.start(104, 28)
+        for _ in range(3):
+            self.keys("/", "日常更新", "Enter")
+            self.see("存储空间", "读取中")
+            self.keys("/", "查看锁文件变更", "Enter")
+            self.see("配置仓库 / 锁文件变更", "读取中")
+            self.keys("Escape")
+            self.see("存储空间", "读取中")
+            self.keys("Escape")
+            self.see("检查主机配置")
+        self.keys("/", "日常更新", "Enter")
+        self.see("存储空间", "读取中")
+        self.keys("/", "查看锁文件变更", "Enter")
+        self.see("配置仓库 / 锁文件变更", "读取中")
+        hold.unlink()
+        self.see("old-diff")
+        self.keys("Escape")
+        self.see("存储空间", "50%")
+        for name in ("df", "git"):
+            self.assertEqual((self.root / f"{name}-calls").read_text().splitlines(), ["read"])
 
     def test_wheel_scrolls_static_diff(self):
         repo = self.root / ".config/home-manager"

@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import gzip
 import importlib.util
 import io
@@ -6,6 +7,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -103,7 +105,8 @@ class ControllerTest(unittest.TestCase):
 
     def run_cli(self, *args, stdin=""):
         out = io.StringIO()
-        with patch.object(sys, "argv", ["mihomoctl", *args]), patch.object(sys, "stdin", io.StringIO(stdin)):
+        stream = io.StringIO(stdin) if isinstance(stdin, str) else stdin
+        with patch.object(sys, "argv", ["mihomoctl", *args]), patch.object(sys, "stdin", stream):
             with contextlib.redirect_stdout(out):
                 self.cli.main()
         return out.getvalue()
@@ -271,6 +274,53 @@ class ControllerTest(unittest.TestCase):
         self.assertIn("SIGHUP", result)
         self.assertTrue(any("reload" in command for command in self.calls))
         self.assertFalse(self.registry.exists())
+
+    def test_tui_authorization_on_piped_stdio(self):
+        for mode, flags in (("cached", ["-n"]), ("terminal", [])):
+            with patch.object(os, "geteuid", return_value=501), patch.object(os, "execv", side_effect=PermissionError) as sudo:
+                with self.assertRaises(PermissionError):
+                    self.run_cli("--hmops-auth", mode, "subscription", "list", "--json")
+            self.assertEqual(sudo.call_args.args, ("/fixture/sudo", [
+                "sudo", *flags, "--", "/fixture/python", "-I", str(self.root.resolve()),
+                "--hmops-auth", mode, "subscription", "list", "--json",
+            ]))
+        self.addCleanup(signal.signal, signal.SIGUSR1, signal.getsignal(signal.SIGUSR1))
+        with open(os.devnull) as closed, self.assertRaises(self.cli.OperationInterrupted):
+            self.run_cli("--hmops-auth", "cached", "stop", stdin=closed)
+        self.assertFalse(any("stop" in args for args in self.calls))
+        with tempfile.TemporaryFile() as stream:
+            stream.write(b"G")
+            stream.seek(0)
+            ack, data = self.run_cli("--hmops-auth", "cached", "subscription", "list", "--json", stdin=stream).split("\n", 1)
+        self.assertEqual(ack, "HMOPS-AUTHORIZED")
+        self.assertEqual(json.loads(data)["subscriptions"], [])
+
+    def test_cancel_while_waiting_for_controller_lock(self):
+        self.addCleanup(signal.signal, signal.SIGUSR1, signal.getsignal(signal.SIGUSR1))
+        read_input, write_input = os.pipe()
+        with (os.fdopen(read_input) as request, os.fdopen(write_input, "wb") as control,
+              (self.root / ".ctl.lock").open("a") as held):
+            flock = fcntl.flock
+            flock(held, fcntl.LOCK_EX)
+
+            def contend(lock, operation):
+                control.write(b"\x03")
+                control.flush()
+                return flock(lock, operation)
+
+            # Bound the test even if the controller ignores the request.
+            timeout = threading.Timer(3, flock, args=(held, fcntl.LOCK_UN))
+            timeout.start()
+            try:
+                control.write(b"G")
+                control.flush()
+                with (patch.object(fcntl, "flock", contend),
+                      self.assertRaises(self.cli.OperationInterrupted)):
+                    self.run_cli("--hmops-auth", "cached", "stop", stdin=request)
+            finally:
+                timeout.cancel()
+                timeout.join()
+        self.assertFalse(any("stop" in args for args in self.calls))
 
     def test_live_logs_use_authenticated_local_stream(self):
         requests = []

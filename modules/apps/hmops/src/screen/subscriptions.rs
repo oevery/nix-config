@@ -18,6 +18,10 @@ pub(super) struct Panel {
     pub mode: Mode,
     #[serde(skip)]
     pub notice: String,
+    #[serde(skip)]
+    pub receipt: String,
+    #[serde(skip)]
+    pub stale: bool,
 }
 #[derive(Default)]
 pub(super) enum Mode {
@@ -37,47 +41,74 @@ pub(super) enum Mode {
 pub(super) enum Effect {
     Stay,
     Close,
-    Changed,
+    Run(Operation),
 }
 
-fn invoke(args: &[&str], input: Option<&str>) -> Reply<Vec<u8>> {
-    let mut child = Command::new("mihomoctl")
-        .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::inherit()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|err| err.to_string())?;
-    let written = input.map(|value| writeln!(child.stdin.take().unwrap(), "{value}"));
-    let result = child.wait_with_output().map_err(|err| err.to_string())?;
-    if !result.status.success() {
-        return Err(format!("控制器操作未成功（{}）", result.status));
+pub(super) enum Operation {
+    Open,
+    Refresh,
+    Add(String, String),
+    Use(u64),
+    Remove(u64),
+    Detail(ActionId),
+}
+impl Operation {
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::Open => "读取订阅列表",
+            Self::Refresh => "刷新订阅列表",
+            Self::Add(..) => "添加订阅",
+            Self::Use(_) => "应用订阅",
+            Self::Remove(_) => "移除订阅",
+            Self::Detail(action) => action.label(),
+        }
     }
-    if let Some(Err(_)) = written {
-        return Err("未能发送订阅地址".into());
+    pub fn start(&mut self) -> authorization::Task {
+        let id;
+        let mut input = None;
+        let args: &[&str] = match self {
+            Self::Open | Self::Refresh => &["subscription", "list", "--json"],
+            Self::Add(name, url) => {
+                input = Some(std::mem::take(url));
+                &["subscription", "add", "--stdin", "--", name]
+            }
+            Self::Use(value) => {
+                id = value.to_string();
+                &["subscription", "use", "--id", &id, "--json"]
+            }
+            Self::Remove(value) => {
+                id = value.to_string();
+                &["subscription", "remove", "--id", &id]
+            }
+            Self::Detail(UpdateSource) => &["config", "update", "--json"],
+            Self::Detail(Control(_, verb)) => &[verb.command()],
+            Self::Detail(_) => unreachable!("Mihomo detail action"),
+        };
+        authorization::Task::start(
+            "mihomoctl",
+            args.iter().map(|arg| arg.to_string()).collect(),
+            input,
+        )
     }
-    Ok(result.stdout)
+    pub fn message(&self, data: &[u8]) -> Reply<String> {
+        match self {
+            Self::Use(_) | Self::Detail(UpdateSource) => {
+                let data: Value = serde_json::from_slice(data).map_err(|_| "配置回执不是 JSON")?;
+                data["message"]
+                    .as_str()
+                    .map(clean)
+                    .ok_or_else(|| "配置回执缺少说明".into())
+            }
+            Self::Detail(Control(_, actions::Verb::Reload)) => {
+                Ok("已发送重载请求，实际加载结果请查看日志".into())
+            }
+            Self::Add(..) => Ok("已添加订阅，未应用或切换".into()),
+            Self::Remove(_) => Ok("已移除订阅".into()),
+            _ => Ok("操作完成".into()),
+        }
+    }
 }
-
-pub(super) fn apply_message(args: &[&str]) -> Reply<String> {
-    let data: Value =
-        serde_json::from_slice(&invoke(args, None)?).map_err(|_| "配置回执不是 JSON")?;
-    data["message"]
-        .as_str()
-        .map(clean)
-        .ok_or_else(|| "配置回执缺少说明".into())
-}
-
 impl Panel {
-    pub fn load() -> Reply<Self> {
-        serde_json::from_slice(&invoke(&["subscription", "list", "--json"], None)?)
-            .map_err(|_| "无法解析订阅列表，请检查控制器版本".into())
-    }
-
     pub fn paste(&mut self, text: &str) -> bool {
         let Mode::Url { value, .. } = &mut self.mode else {
             return false;
@@ -91,27 +122,22 @@ impl Panel {
         true
     }
 
-    fn invalidate(&mut self, reason: String) {
-        self.subscriptions.clear();
-        self.active_id = None;
-        self.focus = 0;
-        self.scroll = None;
-        self.notice = format!("{reason}；按 r 刷新列表。");
-    }
-
-    pub fn key(&mut self, code: KeyCode, display: &mut Display) -> Reply<Effect> {
+    pub fn key(&mut self, code: KeyCode) -> Effect {
         let code = match &mut self.mode {
             Mode::Confirm { confirm, .. } => view::confirmation_key(confirm, code),
             _ => code,
         };
         let selected = self.subscriptions.get(self.focus).map(|entry| entry.id);
-        let result = match (&mut self.mode, code) {
-            (Mode::List, KeyCode::Esc) => return Ok(Effect::Close),
-            (Mode::List, KeyCode::Char('r')) => Ok(String::new()),
+        let operation = match (&mut self.mode, code) {
+            (Mode::List, KeyCode::Esc) => return Effect::Close,
+            (Mode::List, KeyCode::Char('r')) => Operation::Refresh,
+            (Mode::List, KeyCode::Enter | KeyCode::Char('a' | 'd')) if self.stale => {
+                return Effect::Stay
+            }
             (_, KeyCode::Esc) => {
                 self.notice.clear();
                 self.mode = Mode::List;
-                return Ok(Effect::Stay);
+                return Effect::Stay;
             }
             (Mode::List, KeyCode::Down | KeyCode::Up) => {
                 self.scroll = None;
@@ -120,12 +146,12 @@ impl Panel {
                     if code == KeyCode::Down { 1 } else { -1 },
                     self.subscriptions.len(),
                 );
-                return Ok(Effect::Stay);
+                return Effect::Stay;
             }
             (Mode::List, KeyCode::Char('a')) => {
                 self.notice.clear();
                 self.mode = Mode::Name(String::new());
-                return Ok(Effect::Stay);
+                return Effect::Stay;
             }
             (Mode::List, KeyCode::Char('d') | KeyCode::Enter) => {
                 if let Some(id) = selected {
@@ -145,32 +171,32 @@ impl Panel {
                         };
                     }
                 }
-                return Ok(Effect::Stay);
+                return Effect::Stay;
             }
             (Mode::Name(name), KeyCode::Backspace) => {
                 name.pop();
-                return Ok(Effect::Stay);
+                return Effect::Stay;
             }
             (Mode::Name(name), KeyCode::Char(ch)) if !ch.is_control() && name.len() < 128 => {
                 name.push(ch);
-                return Ok(Effect::Stay);
+                return Effect::Stay;
             }
             (Mode::Name(name), KeyCode::Enter) if !name.trim().is_empty() => {
                 self.mode = Mode::Url {
                     name: name.trim().to_owned(),
                     value: String::new(),
                 };
-                return Ok(Effect::Stay);
+                return Effect::Stay;
             }
             (Mode::Url { value, .. }, KeyCode::Backspace) => {
                 value.pop();
                 self.notice.clear();
-                return Ok(Effect::Stay);
+                return Effect::Stay;
             }
             (Mode::Url { value, .. }, KeyCode::Char(ch)) if !ch.is_control() => {
                 value.push(ch);
                 self.notice.clear();
-                return Ok(Effect::Stay);
+                return Effect::Stay;
             }
             (Mode::Url { name, value }, KeyCode::Enter) => {
                 if !value
@@ -180,67 +206,20 @@ impl Panel {
                     || value.chars().any(char::is_whitespace)
                 {
                     self.notice = "请输入完整的单行 HTTPS 地址。".into();
-                    return Ok(Effect::Stay);
+                    return Effect::Stay;
                 }
-                display
-                    .authorize("添加订阅", || {
-                        invoke(&["subscription", "add", "--stdin", "--", name], Some(value))?;
-                        Ok("已添加订阅，未应用或切换".into())
-                    })
-                    .map_err(|e| e.to_string())?
+                Operation::Add(std::mem::take(name), std::mem::take(value))
             }
-            (Mode::Confirm { remove, id, .. }, KeyCode::Char('y')) => display
-                .authorize(
-                    if *remove {
-                        "移除订阅"
-                    } else {
-                        "应用订阅"
-                    },
-                    || {
-                        if *remove {
-                            invoke(&["subscription", "remove", "--id", &id.to_string()], None)?;
-                            Ok("已移除订阅".into())
-                        } else {
-                            apply_message(&[
-                                "subscription",
-                                "use",
-                                "--id",
-                                &id.to_string(),
-                                "--json",
-                            ])
-                        }
-                    },
-                )
-                .map_err(|e| e.to_string())?,
-            _ => return Ok(Effect::Stay),
+            (Mode::Confirm { remove, id, .. }, KeyCode::Char('y')) => {
+                if *remove {
+                    Operation::Remove(*id)
+                } else {
+                    Operation::Use(*id)
+                }
+            }
+            _ => return Effect::Stay,
         };
         self.mode = Mode::List;
-        let notice = match result {
-            Ok(notice) => notice,
-            Err(reason) => {
-                self.invalidate(format!("× {reason}"));
-                return Ok(Effect::Changed);
-            }
-        };
-        match display
-            .authorize("刷新订阅列表", Self::load)
-            .map_err(|e| e.to_string())?
-        {
-            Ok(mut fresh) => {
-                fresh.focus = selected
-                    .and_then(|id| fresh.subscriptions.iter().position(|entry| entry.id == id))
-                    .unwrap_or(0);
-                *self = fresh;
-                self.notice = notice;
-            }
-            Err(reason) => {
-                self.invalidate(
-                    format!("{notice} 列表未刷新：{reason}")
-                        .trim_start()
-                        .to_owned(),
-                );
-            }
-        }
-        Ok(Effect::Changed)
+        Effect::Run(operation)
     }
 }

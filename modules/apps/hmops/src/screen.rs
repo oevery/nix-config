@@ -1,4 +1,5 @@
 mod actions;
+mod authorization;
 mod badge;
 mod dashboard;
 mod display;
@@ -8,7 +9,7 @@ mod subscriptions;
 mod theme;
 mod update;
 mod view;
-use crate::ops::{command, failure, output, repo, Host, Mode, Step};
+use crate::ops::{failure, output, repo, Host, Mode, Step};
 use actions::{ActionId, ActionId::*, Module, Tab};
 use crossterm::{
     event::{
@@ -26,6 +27,7 @@ use std::{
     env, fs,
     io::{self, IsTerminal, Write},
     process::{Command, Stdio},
+    rc::Rc,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
@@ -33,6 +35,7 @@ use std::{
 use update::{CommandPane, Receipt, Worker};
 
 use display::Display;
+use subscriptions::Operation;
 type Reply<T> = Result<T, String>;
 fn spawn<T: Send + 'static>(
     work: impl FnOnce() -> Reply<T> + Send + 'static,
@@ -154,23 +157,28 @@ enum HostCheck {
 #[derive(Default)]
 struct ServiceStatus {
     value: Value,
+    error: Option<String>,
     query: Option<StatusQuery>,
-    requested: bool,
+    invalidated: bool,
     show_details: bool,
 }
 impl ServiceStatus {
-    fn poll(&mut self, module: Module) -> Option<Value> {
-        let result = self.query.as_ref().and_then(StatusQuery::result);
-        if result.is_some() {
-            self.query = None;
-        }
-        if self.requested && self.query.is_none() {
-            self.requested = false;
-            self.query = Some(StatusQuery::start(move || module.status()));
-            // A newer request supersedes a read started before the operation.
+    fn refresh(&mut self, module: Module) {
+        self.query
+            .get_or_insert_with(|| StatusQuery::start(move || module.status()));
+    }
+    fn after_operation(&mut self, module: Module) {
+        self.invalidated = self.query.is_some();
+        self.refresh(module);
+    }
+    fn poll(&mut self, module: Module) -> Option<Reply<Value>> {
+        let result = self.query.as_ref()?.result()?;
+        self.query = None;
+        if std::mem::take(&mut self.invalidated) {
+            self.refresh(module);
             return None;
         }
-        result.map(|result| result.unwrap_or_else(|reason| serde_json::json!({"error": reason})))
+        Some(result)
     }
 }
 struct State {
@@ -189,16 +197,15 @@ struct State {
     header_focus: bool,
     palette: Option<(String, usize)>,
     capacity: Option<(u64, u8)>,
-    status: Value,
-    query: Option<StatusQuery>,
-    status_error: String,
+    capacity_query: Option<Receiver<Reply<(u64, u8)>>>,
+    diff_query: Option<Rc<Receiver<Reply<String>>>>,
     services: HashMap<Module, ServiceStatus>,
     service_runs: HashMap<Module, ServiceRun>,
     compact: bool,
     controls_open: bool,
     interface: String,
-    hinted: Option<String>,
     outlet: Outlet,
+    privileged: Option<(Operation, authorization::Task)>,
     note: String,
     host_check: Option<HostCheck>,
     job: Option<UpdateJob>,
@@ -224,12 +231,13 @@ impl State {
                 .values()
                 .filter_map(|s| s.query.as_ref())
                 .min_by_key(|q| q.started),
-            Route::Module(Module::Mihomo, Tab::Overview) => self.query.as_ref(),
+            Route::Module(module, Tab::Overview) => self.services.get(&module)?.query.as_ref(),
             _ => None,
         }
     }
     fn nav_enabled(&self) -> bool {
         self.job.is_none()
+            && self.privileged.is_none()
             && !self.checking_host()
             && self.palette.is_none()
             && !matches!(
@@ -304,7 +312,7 @@ impl State {
                 };
                 (Check, "维护", text.as_str())
             }
-            Route::Module(module, _) => {
+            Route::Module(module @ (Module::Multica | Module::Magpie), _) => {
                 let Some(ServiceRun::Finished(action, result)) = self.service_runs.get(&module)
                 else {
                     return;
@@ -390,7 +398,7 @@ impl State {
             }
             Route::Module(Module::Mihomo, Tab::Diagnostics) => vec![Probe, Logs(Module::Mihomo)],
             Route::Module(module, _) => {
-                let mut items = actions::module_actions(module, &self.status);
+                let mut items = actions::module_actions(module, self.mihomo_value());
                 if module == Module::Mihomo && self.compact {
                     if let Some(index) = items.iter().position(|item| matches!(item, Control(..))) {
                         if !self.controls_open {
@@ -408,7 +416,7 @@ impl State {
         list.extend([Plan(Mode::All), Check]);
         for module in [Module::Mihomo, Module::Multica, Module::Magpie] {
             if list.contains(&Open(module)) {
-                list.extend(actions::module_actions(module, &self.status));
+                list.extend(actions::module_actions(module, self.mihomo_value()));
                 if module == Module::Mihomo {
                     list.extend([Diagnose, Refresh, Probe]);
                 }
@@ -434,33 +442,74 @@ impl State {
         }
         list
     }
-    fn refresh(&mut self) {
-        self.status_error.clear();
-        self.query = Some(StatusQuery::start(|| {
-            let data = output("mihomoctl", &["status", "--json"])
-                .map_err(|err| format!("{err}；请确认使用配套新版 mihomoctl"))?;
-            let parsed: Value =
-                serde_json::from_str(&data).map_err(|_| "控制器未返回 JSON 状态")?;
-            if !parsed["state"].is_string() {
-                return Err("控制器状态格式不兼容，请使用配套新版 mihomoctl".into());
-            }
-            Ok(parsed)
-        }));
+    fn mihomo_value(&self) -> &Value {
+        self.services
+            .get(&Module::Mihomo)
+            .map_or(&Value::Null, |s| &s.value)
+    }
+    fn control_hint(&self, action: ActionId) -> Option<&'static str> {
+        let Control(Module::Mihomo, _) = action else {
+            return None;
+        };
+        let service = self.services.get(&Module::Mihomo)?;
+        if service.query.is_some() {
+            Some("等待状态刷新")
+        } else if service.error.is_some() {
+            Some("请先刷新状态")
+        } else {
+            None
+        }
     }
     fn set_mihomo_status(&mut self, host: &Host, value: Value) {
-        let Some((text, pick)) = self.palette.take() else {
-            self.status = value;
-            return;
-        };
-        let selected = self.search(host, &text).get(pick).copied();
-        self.status = value;
-        let next = selected
-            .and_then(|id| self.search(host, &text).iter().position(|item| *item == id))
-            .unwrap_or(0);
-        if next != pick {
-            self.palette_scroll = None;
+        let detail = self.route == Route::Module(Module::Mihomo, Tab::Overview);
+        let initial_detail = self.mihomo_value().is_null()
+            && self.focus == 0
+            && matches!(self.overlay, Overlay::None);
+        let selected = (detail && !initial_detail)
+            .then(|| self.items(host).get(self.focus).copied())
+            .flatten();
+        let selection = self
+            .palette
+            .as_ref()
+            .and_then(|(text, pick)| self.search(host, text).get(*pick).copied());
+        self.services.get_mut(&Module::Mihomo).unwrap().value = value;
+        if let Some((text, old)) = self.palette.take() {
+            let index = selection
+                .and_then(|id| self.search(host, &text).iter().position(|item| *item == id))
+                .unwrap_or(0);
+            if old != index {
+                self.palette_scroll = None;
+            }
+            self.palette = Some((text, index));
         }
-        self.palette = Some((text, next));
+        if !detail {
+            return;
+        }
+        let items = self.items(host);
+        self.focus = selected
+            .and_then(|id| {
+                items.iter().position(|item| *item == id).or_else(|| {
+                    let Control(module, verb) = id else {
+                        return None;
+                    };
+                    use actions::Verb::*;
+                    let counterpart = match verb {
+                        Start => Stop,
+                        Stop => Start,
+                        Enable => Disable,
+                        Disable => Enable,
+                        _ => {
+                            return items
+                                .iter()
+                                .position(|item| matches!(item, Control(..) | ServiceControls))
+                        }
+                    };
+                    items
+                        .iter()
+                        .position(|item| *item == Control(module, counterpart))
+                })
+            })
+            .unwrap_or(0);
     }
     fn go(&mut self, next: Route) {
         if next.is_list() || self.route.section() != next.section() {
@@ -472,24 +521,20 @@ impl State {
         if self.route == Route::Home {
             self.home_focus = self.focus;
         }
-        if next.module() == Some(Module::Mihomo) && self.route.module() != Some(Module::Mihomo) {
-            self.status = Value::Null;
-            self.hinted = None;
-            self.refresh();
-        }
         if next == Route::Services {
-            for service in self.services.values_mut() {
-                service.requested = true;
+            for (&module, service) in &mut self.services {
+                service.refresh(module);
             }
-            self.query = None;
-            self.status = Value::Null;
-        }
-        if let Some(module @ (Module::Multica | Module::Magpie)) = next.module() {
-            self.services.entry(module).or_default().requested = true;
+        } else if let Some(module) = next.module() {
+            if self.route.module() != Some(module) {
+                self.services.entry(module).or_default().refresh(module);
+            }
         }
         self.controls_open = false;
+        self.capacity = None;
         if matches!(next, Route::Plan(_)) {
-            self.capacity = store_space();
+            self.capacity_query
+                .get_or_insert_with(|| spawn(store_space));
         }
         self.route = next;
         self.list_scroll = None;
@@ -529,9 +574,33 @@ impl State {
         if action == Check && self.route != Route::Maintenance {
             self.go(Route::Maintenance);
         }
+        if self.control_hint(action).is_some() {
+            return Ok(());
+        }
         if matches!(
             action,
-            Check | Status(_) | Engine | Health | Control(Module::Magpie | Module::Multica, _)
+            Control(..)
+                | Status(_)
+                | Engine
+                | Health
+                | Entry
+                | UpdateSource
+                | Subscriptions
+                | Refresh
+        ) {
+            if let Some(module) = action.module() {
+                let route = Route::Module(module, Tab::Overview);
+                if self.route != route {
+                    self.open_detail(route, host);
+                }
+            }
+        }
+        if self.compact && matches!(action, Control(Module::Mihomo, _)) {
+            self.controls_open = true;
+        }
+        if matches!(
+            action,
+            Check | Status(_) | Engine | Health | Subscriptions | UpdateSource | Control(..)
         ) {
             self.focus = self
                 .items(host)
@@ -558,16 +627,7 @@ impl State {
         }
         match action {
             Open(module) => self.open_detail(Route::Module(module, Tab::Overview), host),
-            Subscriptions => {
-                match display
-                    .authorize("读取订阅列表", subscriptions::Panel::load)
-                    .map_err(|e| e.to_string())?
-                {
-                    Ok(panel) => self.overlay = Overlay::Subscriptions(panel),
-                    Err(reason) => self.note = reason,
-                }
-                self.refresh();
-            }
+            Subscriptions => self.start_privileged(Operation::Open),
             ServiceControls => self.controls_open = !self.controls_open,
             Plan(mode) => self.open_detail(Route::Plan(mode), host),
             Apply(mode) => {
@@ -588,35 +648,12 @@ impl State {
             }
             Logs(module) => self.open_logs(module),
             Diff => {
-                let path = repo()?;
-                let data = Command::new("git")
-                    .current_dir(path)
-                    .args([
-                        "diff",
-                        "--no-ext-diff",
-                        "--no-textconv",
-                        "--color=never",
-                        "HEAD",
-                        "--",
-                        "flake.lock",
-                    ])
-                    .output();
-                let text = match data {
-                    Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-                        .lines()
-                        .take(4000)
-                        .map(clean)
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    _ => "无法读取 flake.lock 差异，请检查仓库。".into(),
-                };
-                self.overlay = Overlay::Reader(Reader::text(
+                let query = self
+                    .diff_query
+                    .get_or_insert_with(|| Rc::new(spawn(lock_diff)));
+                self.overlay = Overlay::Reader(Reader::pending(
                     "配置仓库 / 锁文件变更".into(),
-                    if text.is_empty() {
-                        "没有锁文件变更".into()
-                    } else {
-                        text
-                    },
+                    Rc::clone(query),
                 ));
             }
             UpdateReport => {
@@ -629,13 +666,11 @@ impl State {
                         .join("\n\n"),
                 ))
             }
-            Refresh => {
-                if self.route.module() != Some(Module::Mihomo) {
-                    self.open_detail(Route::Module(Module::Mihomo, Tab::Overview), host);
-                } else {
-                    self.refresh();
-                }
-            }
+            Refresh => self
+                .services
+                .entry(Module::Mihomo)
+                .or_default()
+                .refresh(Module::Mihomo),
             Diagnose => self.open_detail(Route::Module(Module::Mihomo, Tab::Diagnostics), host),
             Probe => {
                 if self.route != Route::Module(Module::Mihomo, Tab::Diagnostics) {
@@ -643,7 +678,10 @@ impl State {
                 }
                 if !matches!(self.outlet, Outlet::Waiting(..)) {
                     if self.interface.is_empty() {
-                        self.interface = self.hinted.clone().unwrap_or_default();
+                        self.interface = self.mihomo_value()["tun_device"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
                     }
                     self.overlay = Overlay::Input;
                 }
@@ -678,7 +716,8 @@ impl State {
             }
             UpdateSource | Control(Module::Mihomo, _) => {
                 if matches!(action, Control(Module::Mihomo, _))
-                    && !actions::module_actions(Module::Mihomo, &self.status).contains(&action)
+                    && !actions::module_actions(Module::Mihomo, self.mihomo_value())
+                        .contains(&action)
                 {
                     self.note = "当前状态不支持此操作，请刷新后重试".into();
                     return Ok(());
@@ -687,30 +726,122 @@ impl State {
                     self.note = "请等待当前出口探测完成".into();
                     return Ok(());
                 }
-                self.note = display
-                    .authorize(action.label(), || run_privileged(action))
-                    .map_err(|e| e.to_string())?
-                    .unwrap_or_else(|reason| format!("× {reason}"));
-                self.outlet = Outlet::Idle;
-                self.interface.clear();
-                self.hinted = None;
-                self.status = Value::Null;
-                self.refresh();
+                self.start_privileged(Operation::Detail(action));
             }
             Status(module) => {
                 let service = self.services.entry(module).or_default();
                 service.show_details = true;
-                // Publish a completed read; share one that's still in flight.
-                if let Some(value) = service.poll(module) {
-                    service.value = value;
-                }
-                if service.query.is_none() {
-                    service.requested = true;
-                }
+                service.refresh(module);
             }
             Entry => self.note = "默认网关：127.0.0.1:63430；自定义监听以本机服务配置为准。".into(),
         }
         Ok(())
+    }
+    fn start_privileged(&mut self, mut operation: Operation) {
+        let notice = if matches!(operation, Operation::Refresh) {
+            "正在刷新列表…".into()
+        } else {
+            format!("{}中…", operation.title())
+        };
+        if let Overlay::Subscriptions(panel) = &mut self.overlay {
+            if !matches!(operation, Operation::Refresh) {
+                panel.receipt.clear();
+            }
+            panel.notice = notice;
+        } else {
+            self.note = notice;
+        }
+        let task = operation.start();
+        self.privileged = Some((operation, task));
+    }
+    fn poll_privileged(&mut self, display: &mut Display) -> Reply<bool> {
+        let Some((operation, task)) = &mut self.privileged else {
+            return Ok(false);
+        };
+        let result = match task
+            .poll(display, operation.title())
+            .map_err(|e| e.to_string())?
+        {
+            authorization::Progress::Waiting => return Ok(false),
+            authorization::Progress::Resumed => return Ok(true),
+            authorization::Progress::NotStarted(reason) => {
+                if let Overlay::Subscriptions(panel) = &mut self.overlay {
+                    if matches!(operation, Operation::Refresh) {
+                        panel.notice = reason;
+                    } else {
+                        panel.notice.clear();
+                        panel.receipt = reason;
+                    }
+                } else {
+                    self.note = reason;
+                }
+                self.privileged = None;
+                return Ok(true);
+            }
+            authorization::Progress::Finished(result) => result,
+        };
+        let (operation, _) = self.privileged.take().unwrap();
+        self.note.clear();
+        self.services
+            .entry(Module::Mihomo)
+            .or_default()
+            .after_operation(Module::Mihomo);
+        match operation {
+            Operation::Open | Operation::Refresh => {
+                let rows = result.and_then(|bytes| {
+                    serde_json::from_slice::<subscriptions::Panel>(&bytes)
+                        .map_err(|_| "无法解析订阅列表，请检查控制器版本".into())
+                });
+                match (&mut self.overlay, rows) {
+                    (Overlay::Subscriptions(panel), Ok(mut fresh)) => {
+                        fresh.focus = panel
+                            .subscriptions
+                            .get(panel.focus)
+                            .and_then(|old| {
+                                fresh
+                                    .subscriptions
+                                    .iter()
+                                    .position(|entry| entry.id == old.id)
+                            })
+                            .unwrap_or_else(|| {
+                                panel.focus.min(fresh.subscriptions.len().saturating_sub(1))
+                            });
+                        fresh.receipt = std::mem::take(&mut panel.receipt);
+                        *panel = fresh;
+                    }
+                    (Overlay::Subscriptions(panel), Err(reason)) => {
+                        panel.stale = true;
+                        panel.notice = format!("列表未刷新：{reason}");
+                    }
+                    (_, Ok(panel)) => self.overlay = Overlay::Subscriptions(panel),
+                    (_, Err(reason)) => self.note = reason,
+                }
+            }
+            Operation::Detail(action) => {
+                let receipt = result.and_then(|bytes| operation.message(&bytes));
+                self.service_runs
+                    .insert(Module::Mihomo, ServiceRun::Finished(action, receipt));
+                self.outlet = Outlet::Idle;
+                self.interface.clear();
+            }
+            _ => match result.and_then(|bytes| operation.message(&bytes)) {
+                Ok(notice) => {
+                    if let Overlay::Subscriptions(panel) = &mut self.overlay {
+                        panel.receipt = notice;
+                        panel.stale = true;
+                    }
+                    self.start_privileged(Operation::Refresh);
+                }
+                Err(reason) => {
+                    if let Overlay::Subscriptions(panel) = &mut self.overlay {
+                        panel.stale = true;
+                        panel.receipt = format!("{}失败：{reason}", operation.title());
+                        panel.notice = "按 r 刷新列表。".into();
+                    }
+                }
+            },
+        }
+        Ok(true)
     }
     fn tick(&mut self, host: &Host, size: ratatui::layout::Size) -> Reply<bool> {
         let mut dirty = false;
@@ -727,49 +858,40 @@ impl State {
             if let ServiceRun::Running(action, rx) = run {
                 if let Some(result) = poll(rx) {
                     *run = ServiceRun::Finished(*action, result);
-                    self.services.entry(module).or_default().requested = true;
+                    self.services
+                        .entry(module)
+                        .or_default()
+                        .after_operation(module);
                     dirty = true;
                 }
             }
         }
         let mut mihomo = None;
         for (&module, service) in &mut self.services {
-            if let Some(value) = service.poll(module) {
-                if module == Module::Mihomo && self.route == Route::Services {
-                    mihomo = Some(value.clone());
+            if let Some(result) = service.poll(module) {
+                match result {
+                    Ok(value) => {
+                        service.error = None;
+                        if module == Module::Mihomo {
+                            mihomo = Some(value);
+                        } else {
+                            service.value = value;
+                        }
+                    }
+                    Err(reason) => service.error = Some(reason),
                 }
-                service.value = value;
                 dirty = true;
             }
         }
         if let Some(value) = mihomo {
             self.set_mihomo_status(host, value);
         }
-        if let Some(result) = self.query.as_ref().and_then(StatusQuery::result) {
-            let initial_detail = self.route == Route::Module(Module::Mihomo, Tab::Overview)
-                && self.status.is_null()
-                && self.focus == 0
-                && matches!(self.overlay, Overlay::None);
-            let selected = (!initial_detail)
-                .then(|| self.items(host).get(self.focus).copied())
-                .flatten();
-            self.query = None;
-            let status = match result {
-                Ok(value) => {
-                    self.hinted = value["tun_device"].as_str().map(str::to_owned);
-                    value
-                }
-                Err(reason) => {
-                    self.hinted = None;
-                    self.status_error = reason;
-                    Value::Null
-                }
-            };
-            self.set_mihomo_status(host, status);
-            self.focus = selected
-                .and_then(|id| self.items(host).iter().position(|item| *item == id))
-                .unwrap_or(0);
-            dirty = true;
+        if let Some(result) = self.capacity_query.as_ref().and_then(poll) {
+            self.capacity_query = None;
+            if matches!(self.route, Route::Plan(_)) {
+                self.capacity = result.ok();
+                dirty = true;
+            }
         }
         if let Outlet::Waiting(name, rx) = &self.outlet {
             if let Some(result) = poll(rx) {
@@ -779,6 +901,14 @@ impl State {
         }
         if let Overlay::Reader(reader) = &mut self.overlay {
             dirty |= reader.poll();
+        }
+        // A nested log reader can still own the pending diff it will return to.
+        if self
+            .diff_query
+            .as_ref()
+            .is_some_and(|query| Rc::strong_count(query) == 1 && poll(query).is_some())
+        {
+            self.diff_query = None;
         }
         if let Some(job) = &mut self.job {
             let elapsed = job.started.elapsed().as_secs();
@@ -846,12 +976,47 @@ impl State {
 fn clean(text: &str) -> String {
     text.chars().filter(|ch| !ch.is_control()).collect()
 }
-fn store_space() -> Option<(u64, u8)> {
-    let data = output("df", &["-Pk", "/nix/store"]).ok()?;
-    let mut fields = data.lines().last()?.split_whitespace();
-    let available = fields.nth(3)?.parse().ok()?;
-    let used = fields.next()?.strip_suffix('%')?.parse().ok()?;
-    Some((available, used))
+fn lock_diff() -> Reply<String> {
+    let out = Command::new("git")
+        .current_dir(repo()?)
+        .args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--color=never",
+            "HEAD",
+            "--",
+            "flake.lock",
+        ])
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !out.status.success() {
+        return Err("无法读取 flake.lock 差异，请检查仓库。".into());
+    }
+    let text = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .take(4000)
+        .map(clean)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(if text.is_empty() {
+        "没有锁文件变更".into()
+    } else {
+        text
+    })
+}
+fn store_space() -> Reply<(u64, u8)> {
+    let data = output("df", &["-Pk", "/nix/store"])?;
+    let mut fields = data.lines().last().unwrap_or_default().split_whitespace();
+    let available = fields
+        .nth(3)
+        .and_then(|s| s.parse().ok())
+        .ok_or("容量未知")?;
+    let used = fields
+        .next()
+        .and_then(|s| s.strip_suffix('%')?.parse().ok())
+        .ok_or("使用率未知")?;
+    Ok((available, used))
 }
 fn probe(interface: String) -> Receiver<Reply<()>> {
     spawn(move || {
@@ -912,21 +1077,6 @@ fn service_command(action: ActionId) -> Reply<String> {
             .to_owned())
     }
 }
-fn run_privileged(action: ActionId) -> Reply<String> {
-    match action {
-        UpdateSource => subscriptions::apply_message(&["config", "update", "--json"]),
-        Control(Module::Mihomo, verb) => {
-            command("mihomoctl", &[verb.command()])?;
-            Ok(if matches!(verb, actions::Verb::Reload) {
-                "已发送重载请求，实际加载结果请查看日志"
-            } else {
-                "操作完成"
-            }
-            .into())
-        }
-        _ => Err("非前台操作".into()),
-    }
-}
 
 fn shift(focus: usize, delta: isize, len: usize) -> usize {
     (focus as isize + delta).rem_euclid(len.max(1) as isize) as usize
@@ -947,25 +1097,21 @@ fn key(
             KeyCode::Down => pick = shift(pick, 1, found.len()),
             KeyCode::Enter => {
                 if let Some(&action) = found.get(pick) {
+                    if state.control_hint(action).is_some() {
+                        state.palette = Some((text, pick));
+                        return Ok(true);
+                    }
                     if let Logs(module) = action {
                         state.open_logs(module);
                         return Ok(true);
                     }
                     state.header_focus = false;
                     state.overlay = Overlay::None;
-                    match action.section() {
-                        dashboard::Target::Maintenance
-                            if state.route.section() != action.section()
-                                && !matches!(action, Plan(_)) =>
-                        {
-                            state.go(Route::Maintenance)
-                        }
-                        dashboard::Target::Services if state.route.module() != action.module() => {
-                            if let Some(module) = action.module() {
-                                state.open_detail(Route::Module(module, Tab::Overview), host);
-                            }
-                        }
-                        _ => {}
+                    if action.section() == dashboard::Target::Maintenance
+                        && state.route.section() != action.section()
+                        && !matches!(action, Plan(_))
+                    {
+                        state.go(Route::Maintenance);
                     }
                     state.dispatch(action, host, display, false)?;
                     return Ok(true);
@@ -1013,11 +1159,9 @@ fn key(
     }
     match &mut state.overlay {
         Overlay::Subscriptions(panel) => {
-            match panel.key(code, display)? {
+            match panel.key(code) {
                 subscriptions::Effect::Close => state.overlay = Overlay::None,
-                subscriptions::Effect::Changed => {
-                    state.refresh();
-                }
+                subscriptions::Effect::Run(operation) => state.start_privileged(operation),
                 subscriptions::Effect::Stay => {}
             }
             return Ok(true);
@@ -1030,6 +1174,7 @@ fn key(
             let selected = *action;
             match view::confirmation_key(focus, code) {
                 KeyCode::Esc | KeyCode::Char('n') => state.overlay = Overlay::None,
+                KeyCode::Char('y') if state.control_hint(selected).is_some() => {}
                 KeyCode::Char('y') => {
                     state.overlay = Overlay::None;
                     state.dispatch(selected, host, display, true)?;
@@ -1137,9 +1282,11 @@ fn key(
         KeyCode::Char('?') => state.overlay = Overlay::Help,
         KeyCode::Char('o') => state.open_output(host),
         KeyCode::Char('r') if state.route == Route::Module(Module::Mihomo, Tab::Overview) => {
-            if state.query.is_none() {
-                state.refresh();
-            }
+            state
+                .services
+                .entry(Module::Mihomo)
+                .or_default()
+                .refresh(Module::Mihomo);
         }
         KeyCode::Tab if state.is_home() && !state.header_focus => {
             state.header_focus = true;
@@ -1174,8 +1321,8 @@ fn key(
         }
         KeyCode::Enter
             if state.route == Route::Module(Module::Mihomo, Tab::Overview)
-                && state.status.is_null()
-                && state.query.is_some() => {}
+                && state.mihomo_value().is_null()
+                && state.content_query().is_some() => {}
         KeyCode::Enter => {
             if let Some(id) = items.get(state.focus) {
                 state.dispatch(*id, host, display, false)?;
@@ -1244,9 +1391,8 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         header_focus: false,
         palette: None,
         capacity: None,
-        status: Value::Null,
-        query: None,
-        status_error: String::new(),
+        capacity_query: None,
+        diff_query: None,
         services: host
             .service_modules()
             .map(|module| (module, ServiceStatus::default()))
@@ -1255,8 +1401,8 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         compact: width < 104,
         controls_open: false,
         interface: String::new(),
-        hinted: None,
         outlet: Outlet::Idle,
+        privileged: None,
         note: String::new(),
         host_check: None,
         job: None,
@@ -1289,6 +1435,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         dirty |=
             drawn_size.is_none_or(|rect| rect.width != size.width || rect.height != size.height);
         dirty |= state.tick(host, size)?;
+        dirty |= state.poll_privileged(&mut display)?;
         let pane_input = state.job.as_ref().is_some_and(|job| {
             job.steps[job.index].interactive() && matches!(job.worker, Some(Worker::Command(_)))
         });
@@ -1296,10 +1443,15 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         let url_input = matches!(&state.overlay, Overlay::Subscriptions(panel) if matches!(panel.mode, subscriptions::Mode::Url { .. }));
         display.paste(url_input).map_err(|e| e.to_string())?;
         if state.compact != (size.width < 104) {
+            let selected = state.items(host).get(state.focus).copied();
             state.compact = size.width < 104;
-            state.controls_open = false;
-            if state.route == Route::Module(Module::Mihomo, Tab::Overview) && state.focus >= 3 {
-                state.focus = 0;
+            if state.route == Route::Module(Module::Mihomo, Tab::Overview) {
+                state.controls_open = matches!(selected, Some(Control(..)));
+                let items = state.items(host);
+                state.focus = selected
+                    .and_then(|id| items.iter().position(|item| *item == id))
+                    .or_else(|| items.iter().position(|item| matches!(item, Control(..))))
+                    .unwrap_or(0);
             }
             dirty = true;
         }
@@ -1405,6 +1557,17 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         if display.badge.consume_reply(&input) {
             dirty = true;
             continue;
+        }
+        if let Some((_, task)) = &mut state.privileged {
+            if matches!(input, Event::Key(k) if k.kind == KeyEventKind::Press
+                && k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
+            {
+                task.interrupt().map_err(|e| e.to_string())?;
+                dirty = true;
+            }
+            if !matches!(input, Event::Resize(..)) {
+                continue;
+            }
         }
         match input {
             Event::Resize(..) => {

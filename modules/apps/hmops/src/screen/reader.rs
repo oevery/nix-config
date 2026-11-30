@@ -3,6 +3,7 @@ use std::{
     collections::VecDeque,
     io::Read,
     process::{Child, Command, Stdio},
+    rc::Rc,
     sync::{Arc, Mutex},
     thread,
 };
@@ -41,12 +42,19 @@ pub(super) struct Reader {
     pub notice: String,
     version: u64,
     child: Option<Child>,
+    pending: Option<Rc<super::Receiver<super::Reply<String>>>>,
 }
 impl Reader {
     pub fn text(title: String, text: String) -> Self {
         let mut reader = Self::new(title);
         reader.lines = text.lines().map(str::to_owned).collect();
         reader.paused = true;
+        reader
+    }
+    pub fn pending(title: String, query: Rc<super::Receiver<super::Reply<String>>>) -> Self {
+        let mut reader = Self::new(title);
+        reader.pending = Some(query);
+        reader.notice = "读取中…".into();
         reader
     }
     fn new(title: String) -> Self {
@@ -65,6 +73,7 @@ impl Reader {
             notice: String::new(),
             version: 0,
             child: None,
+            pending: None,
         }
     }
     pub fn live(&self) -> bool {
@@ -149,6 +158,15 @@ impl Reader {
         }
     }
     pub fn poll(&mut self) -> bool {
+        if let Some(result) = self.pending.as_deref().and_then(super::poll) {
+            self.pending = None;
+            self.notice.clear();
+            match result {
+                Ok(text) => self.lines = text.lines().map(str::to_owned).collect(),
+                Err(reason) => self.notice = reason,
+            }
+            return true;
+        }
         let mut changed = false;
         if let Some(child) = &mut self.child {
             if let Ok(Some(status)) = child.try_wait() {

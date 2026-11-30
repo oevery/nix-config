@@ -35,8 +35,14 @@ impl Module {
     }
     pub fn status(self) -> Result<Value, String> {
         if self == Self::Mihomo {
-            return serde_json::from_str(&output("mihomoctl", &["status", "--json"])?)
-                .map_err(|_| "模块返回无效状态".into());
+            let data = output("mihomoctl", &["status", "--json"])
+                .map_err(|err| format!("{err}；请确认使用配套新版 mihomoctl"))?;
+            let parsed: Value =
+                serde_json::from_str(&data).map_err(|_| "控制器未返回 JSON 状态")?;
+            if !parsed["state"].is_string() {
+                return Err("控制器状态格式不兼容，请使用配套新版 mihomoctl".into());
+            }
+            return Ok(parsed);
         }
         let text = output(
             "systemctl",

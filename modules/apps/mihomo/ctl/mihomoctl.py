@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -172,7 +173,39 @@ def effective_content(content):
                   rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+08:00(\r?\n)", rb"\1\2", content)
 
 
-def update_config(service, data, selected):
+class OperationInterrupted(Exception):
+    pass
+
+
+def watch_interrupt():
+    # sudo owns the controlling tty and may execute with a different uid.
+    # Receive Ctrl+C on the operation's pipe and interrupt blocking work here.
+    main_thread = threading.get_ident()
+    control = os.dup(sys.stdin.fileno())
+    with open(os.devnull, "rb") as empty:
+        os.dup2(empty.fileno(), sys.stdin.fileno())
+
+    def listen():
+        try:
+            if os.read(control, 1) == b"\x03":
+                signal.pthread_kill(main_thread, signal.SIGUSR1)
+        finally:
+            os.close(control)
+
+    def interrupt(signum, frame):
+        raise OperationInterrupted
+
+    signal.signal(signal.SIGUSR1, interrupt)
+    threading.Thread(target=listen, daemon=True).start()
+
+
+def finish_preparation(args):
+    # Finish a service change or atomic file replacement and report its real result.
+    if getattr(args, "auth_mode", None):
+        signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+
+
+def update_config(service, data, selected, args):
     require_root_owned(STATE, stat.S_ISDIR)
     config_dir = require_root_owned(CONFIG.parent, stat.S_ISDIR)
     require_root_owned(CONFIG, stat.S_ISREG)
@@ -199,6 +232,7 @@ def update_config(service, data, selected):
             os.chmod(candidate, 0o644)
 
         restart_started = False
+        finish_preparation(args)
         try:
             if changed:
                 os.replace(candidate, CONFIG)
@@ -251,7 +285,9 @@ def manage(args, service):
                 print(f"{marker} {row['id']}\t{row['name']}")
         return
     if args.action == "add":
-        row = subscriptions.add(data, args.name, sys.stdin.readline().rstrip("\r\n"))
+        url = args.url if args.auth_mode else sys.stdin.readline().rstrip("\r\n")
+        row = subscriptions.add(data, args.name, url)
+        finish_preparation(args)
         subscriptions.save(REGISTRY, data)
         print(f"已添加订阅 #{row['id']} {row['name']}，尚未应用。")
         return
@@ -261,6 +297,7 @@ def manage(args, service):
             if selected["id"] == data["active_id"]:
                 raise ControlError("不能删除当前订阅；请先切换。")
             data["subscriptions"].remove(selected)
+            finish_preparation(args)
             subscriptions.save(REGISTRY, data)
             print(f"已删除订阅 #{selected['id']}。")
             return
@@ -268,13 +305,15 @@ def manage(args, service):
         if data["active_id"] is None:
             raise ControlError("尚未选择当前订阅，请先运行 mihomoctl subscription use。")
         selected = subscriptions.select(data, identifier=data["active_id"])
-    result = update_config(service, data, selected)
+    result = update_config(service, data, selected, args)
     print(json.dumps(result, ensure_ascii=False) if args.json else result["message"])
 
 
 def main():
     parser = argparse.ArgumentParser(prog="mihomoctl", description="管理 Mihomo 服务和配置。")
-    parser.add_argument("--non-interactive", action="store_true", help="需要人工授权时立即失败")
+    auth = parser.add_mutually_exclusive_group()
+    auth.add_argument("--non-interactive", action="store_true", help="需要人工授权时立即失败")
+    auth.add_argument("--hmops-auth", dest="auth_mode", choices=("cached", "terminal"), help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", required=True, title="子命令")
     for name, description in SERVICE_COMMANDS.items():
         action = commands.add_parser(name, help=description, description=description)
@@ -339,12 +378,21 @@ def main():
         except PermissionError:
             raise ControlError("当前用户无权读取服务日志；未自动提权。") from None
     if os.geteuid() != 0:
-        noninteractive = getattr(args, "non_interactive", False) or not sys.stderr.isatty()
+        auth_mode = getattr(args, "auth_mode", None)
+        noninteractive = (auth_mode == "cached" if auth_mode else
+                          getattr(args, "non_interactive", False) or not sys.stderr.isatty())
         os.execv(
             SETTINGS["sudoPath"],
             ["sudo", *(["-n"] if noninteractive else []), "--", SETTINGS["pythonPath"], "-I", str(APP_DIR), *sys.argv[1:]],
         )
 
+    if getattr(args, "auth_mode", None):
+        if getattr(args, "action", None) == "add":
+            args.url = sys.stdin.readline().rstrip("\r\n")
+        print("HMOPS-AUTHORIZED", flush=True)
+        if os.read(sys.stdin.fileno(), 1) != b"G":
+            raise OperationInterrupted
+        watch_interrupt()
     os.umask(0o077)
     if PLACEHOLDER is not None and not CONTROL.is_dir():
         raise ControlError("Mihomo 尚未通过 nix-darwin 激活。")
@@ -360,6 +408,7 @@ def main():
                 LEGACY_SOURCE.chmod(0o600)
             return service.boot_autostart(skip=args.skip)
         if args.command not in ("config", "subscription"):
+            finish_preparation(args)
             if args.command == "reload":
                 service.reload()
                 print("已请求 SIGHUP 重载；请查看日志确认结果。")
@@ -381,5 +430,5 @@ if __name__ == "__main__":
         sys.exit("mihomoctl: 操作超时，请检查配置或服务状态。")
     except (OSError, subprocess.SubprocessError):
         sys.exit("mihomoctl: 系统操作失败，请检查服务日志和权限。")
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, OperationInterrupted):
         sys.exit(130)

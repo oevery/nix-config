@@ -36,6 +36,11 @@ pub(super) fn list(
             Module::Magpie => "网关状态、健康检查与管理入口",
         };
         let status = module_state(module, state);
+        let status = match state.services.get(&module) {
+            Some(s) if s.error.is_some() && s.value.is_null() => "读取失败".into(),
+            Some(s) if s.error.is_some() => format!("{status} · 旧"),
+            _ => status.into(),
+        };
         let line = 0;
         list_item(frame, names, index, module.name(), state);
         row(frame, states, line, Line::styled(status, style));
@@ -85,13 +90,14 @@ pub(super) fn detail(
     );
     let service = state.services.get(&module);
     let refreshing = match service {
-        Some(s) if s.requested || s.query.is_some() => {
+        Some(s) if s.query.is_some() => {
             if s.value.is_null() {
                 " · 读取中"
             } else {
                 " · 刷新中"
             }
         }
+        Some(s) if s.error.is_some() && !s.value.is_null() => " · 上次读取",
         _ => "",
     };
     row(
@@ -100,15 +106,18 @@ pub(super) fn detail(
         1,
         format!("服务状态  {}{refreshing}", module_state(module, state)),
     );
-    if let Some(service) = service.filter(|s| s.show_details && !s.value.is_null()) {
+    if let Some(reason) = service.and_then(|s| s.error.as_deref()) {
+        row(
+            frame,
+            area,
+            2,
+            format!("状态查询失败：{reason}；可重新查询"),
+        );
+    } else if let Some(service) = service.filter(|s| s.show_details && !s.value.is_null()) {
         let value = &service.value;
-        let details = if let Some(reason) = value["error"].as_str() {
-            reason.to_owned()
-        } else {
-            ["LoadState", "ActiveState", "SubState"]
-                .map(|key| format!("{key}={}", value[key].as_str().unwrap_or("—")))
-                .join("  ")
-        };
+        let details = ["LoadState", "ActiveState", "SubState"]
+            .map(|key| format!("{key}={}", value[key].as_str().unwrap_or("—")))
+            .join("  ");
         row(frame, area, 2, details);
     }
     let actions = after(area, 3);
@@ -149,32 +158,31 @@ pub(super) fn overview(
     state: &State,
 ) {
     row(frame, area, 0, Line::styled("服务 / Mihomo", bold()));
-    if let Some(query) = &state.query {
+    let service = &state.services[&Module::Mihomo];
+    let status = &service.value;
+    if let Some(query) = &service.query {
         loading(
             frame,
             after(area, 1),
             query,
-            !state.status.is_null(),
+            !status.is_null(),
             "服务状态",
             state.motion == "full",
         );
-        if state.status.is_null() {
+        if status.is_null() {
             return;
         }
     }
-    let running = service_state(&state.status);
-    let boot = flag(&state.status, "autostart", "已开启", "已关闭");
-    let source = match (
-        state.status["active_id"].as_u64(),
-        state.status["source_set"].as_bool(),
-    ) {
+    let running = service_state(status);
+    let boot = flag(status, "autostart", "已开启", "已关闭");
+    let source = match (status["active_id"].as_u64(), status["source_set"].as_bool()) {
         (Some(id), _) => format!("#{id}"),
         (None, Some(true)) => "旧来源待迁移".into(),
         (None, Some(false)) => "未选择".into(),
-        _ if state.status["state"].is_string() => "需授权查看".into(),
+        _ if status["state"].is_string() => "需授权查看".into(),
         _ => "未知".into(),
     };
-    let config = match state.status["config"].as_str() {
+    let config = match status["config"].as_str() {
         Some("installed") => "已安装",
         Some("placeholder") => "占位配置",
         Some("private") => "受保护",
@@ -249,14 +257,17 @@ pub(super) fn overview(
         };
         let active = state.content_focused() && state.focus == index;
         let (labels, notes) = columns(actions, 17);
-        hits.item(actions, line, index);
+        let waiting = state.control_hint(*action);
+        if waiting.is_none() {
+            hits.item(actions, line, index);
+        }
         item(frame, labels, line, name, active);
         row(
             frame,
             notes,
             line,
             Line::styled(
-                note,
+                waiting.unwrap_or(note),
                 if active {
                     theme::brand()
                 } else {
@@ -266,12 +277,19 @@ pub(super) fn overview(
         );
         line += 1;
     }
-    if !state.status_error.is_empty() {
+    if let Some(reason) = service.error.as_ref().filter(|_| service.query.is_none()) {
         row(
             frame,
             area,
             1,
-            format!("状态查询失败：{}；按 r 重试", state.status_error),
+            format!(
+                "状态查询失败：{reason}；{}按 r 重试",
+                if status.is_null() {
+                    ""
+                } else {
+                    "显示上次读取结果，"
+                }
+            ),
         );
     }
 }
@@ -280,6 +298,7 @@ pub(super) fn subscriptions_popup(
     frame: &mut Frame,
     hits: &mut Hits,
     panel: &subscriptions::Panel,
+    task: Option<&(Operation, authorization::Task)>,
 ) {
     use subscriptions::Mode;
     let dialog = Dialog::open(frame, hits, "管理订阅", 72, 15, panel.scroll);
@@ -291,14 +310,19 @@ pub(super) fn subscriptions_popup(
                 .iter()
                 .map(|entry| {
                     format!(
-                        "#{}  {}{}",
+                        "#{}  {}{}{}",
                         entry.id,
                         if Some(entry.id) == panel.active_id {
                             "当前  "
                         } else {
                             "      "
                         },
-                        clean(&entry.name)
+                        clean(&entry.name),
+                        match task.map(|(op, _)| op) {
+                            Some(Operation::Use(id)) if *id == entry.id => " · 应用中",
+                            Some(Operation::Remove(id)) if *id == entry.id => " · 移除中",
+                            _ => "",
+                        }
                     )
                 })
                 .collect();
@@ -316,14 +340,20 @@ pub(super) fn subscriptions_popup(
             }
             (
                 panel.notice.clone(),
-                vec![
-                    Hint("↑↓ 选择"),
-                    Key(Enter, "应用"),
-                    Key(Char('a'), "添加"),
-                    Key(Char('d'), "移除"),
-                    Key(Char('r'), "刷新"),
-                    Key(Esc, "返回"),
-                ],
+                if let Some((_, task)) = task {
+                    vec![Hint(task.hint())]
+                } else if panel.stale {
+                    vec![Key(Char('r'), "刷新"), Key(Esc, "返回")]
+                } else {
+                    vec![
+                        Hint("↑↓ 选择"),
+                        Key(Enter, "应用"),
+                        Key(Char('a'), "添加"),
+                        Key(Char('d'), "移除"),
+                        Key(Char('r'), "刷新"),
+                        Key(Esc, "返回"),
+                    ]
+                },
             )
         }
         Mode::Name(name) => {
@@ -394,12 +424,23 @@ pub(super) fn subscriptions_popup(
             )
         }
     };
-    frame.render_widget(
-        Paragraph::new(message).wrap(Wrap { trim: false }),
-        Rect {
-            height: 2,
-            ..after(inner, inner.height - 3)
-        },
-    );
+    let notice = Rect {
+        height: 2,
+        ..after(inner, inner.height - 3)
+    };
+    if matches!(panel.mode, Mode::List) && !panel.receipt.is_empty() && !message.is_empty() {
+        row(frame, notice, 0, message);
+        row(frame, notice, 1, panel.receipt.clone());
+    } else {
+        let message = if matches!(panel.mode, Mode::List) && message.is_empty() {
+            &panel.receipt
+        } else {
+            &message
+        };
+        frame.render_widget(
+            Paragraph::new(message.as_str()).wrap(Wrap { trim: false }),
+            notice,
+        );
+    }
     shortcut_row(frame, hits, dialog.footer, &hint);
 }
