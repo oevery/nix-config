@@ -183,15 +183,14 @@ impl Panel {
                     return Ok(Effect::Stay);
                 }
                 display
-                    .native(Page::Authorization, "添加订阅", || {
+                    .authorize("添加订阅", || {
                         invoke(&["subscription", "add", "--stdin", "--", name], Some(value))?;
                         Ok("已添加订阅，未应用或切换".into())
                     })
                     .map_err(|e| e.to_string())?
             }
             (Mode::Confirm { remove, id, .. }, KeyCode::Char('y')) => display
-                .native(
-                    Page::Authorization,
+                .authorize(
                     if *remove {
                         "移除订阅"
                     } else {
@@ -224,7 +223,7 @@ impl Panel {
             }
         };
         match display
-            .native(Page::Authorization, "刷新订阅列表", Self::load)
+            .authorize("刷新订阅列表", Self::load)
             .map_err(|e| e.to_string())?
         {
             Ok(mut fresh) => {

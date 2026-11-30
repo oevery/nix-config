@@ -190,6 +190,76 @@ esac
         self.keys("Enter")
         self.see("Magpie / 启动服务")
 
+    def test_service_status_refresh_keeps_cache_and_focus(self):
+        self.set_modules(["magpie"])
+        ctl = self.root / "systemctl"
+        ctl.write_text("""#!/bin/sh
+case "$2" in
+  start) exit 0;;
+  show) read -r state < "$HOME/release";;
+  *) exit 2;;
+esac
+echo LoadState=loaded
+if test "$state" = running; then echo ActiveState=active; echo SubState=running
+else echo ActiveState=inactive; echo SubState=dead; fi
+""")
+        ctl.chmod(0o700)
+        release = os.open(self.root / "release", os.O_RDWR)
+        self.addCleanup(os.close, release)
+        self.start(80, 24)
+        self.keys("/", "查询服务状态", "Enter")
+        self.see("读取中", "➤ 查询服务状态")
+        self.keys("Enter", "Enter", "Down")
+        self.see("➤ 查看管理页入口")
+        os.write(release, b"dead\n")
+        self.see("SubState=dead", "➤ 查看管理页入口")
+        self.click("查询服务状态")
+        self.see("已停止 · 刷新中", "SubState=dead")
+        self.click("启动服务")
+        self.click("[ 启动服务 ]")
+        self.see("启动服务 · 已完成")
+        # The outstanding read predates the start. Only the next read sees it.
+        os.write(release, b"dead\nrunning\n")
+        self.see("服务状态  运行中", "SubState=running", "➤ 启动服务")
+
+    def test_host_check_interrupt_output_and_retry(self):
+        hc = self.root / "hc"
+        hc.write_text("""#!/bin/sh
+echo check-start
+if test -e "$HOME/hold"; then
+  trap 'exit 130' INT
+  sh -c 'trap "" INT; echo $$ > "$HOME/child-pid"; echo child-ready; exec sleep 10' &
+  wait
+  exit 1
+fi
+i=0; while [ "$i" -lt 40 ]; do echo "check-line-$i"; i=$((i + 1)); done
+echo check-end >&2
+""")
+        hc.chmod(0o700)
+        hold = self.root / "hold"
+        hold.touch()
+        self.start(80, 24)
+        self.keys("/", "检查主机配置", "Enter")
+        self.see("➤ 检查主机配置", "child-ready", "Ctrl+C 中断主机检查")
+        self.tmux("resize-window", "-t", "fixture", "-x", "65", "-y", "18")
+        self.see("主机检查仍在执行")
+        self.keys("C-c")
+        self.see("q 退出")
+        self.tmux("resize-window", "-t", "fixture", "-x", "80", "-y", "24")
+        self.see("检查主机配置 · 已中断", "child-ready")
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.root / "child-pid").read_text()), 0)
+        hold.unlink()
+        self.keys("Enter")
+        self.see("检查主机配置 · 已完成", "展开输出")
+        self.keys("Up", "Tab")
+        self.click("展开输出")
+        self.see("维护 / 检查主机配置 / 输出", "check-start")
+        self.keys("/", "check-en", "Enter")
+        self.see("check-end")
+        self.keys("Escape")
+        self.see("➤ 检查主机配置", "检查主机配置 · 已完成")
+
     def test_service_checks_keep_output_and_focus(self):
         self.set_modules(["multica", "magpie"])
         omp = self.root / "omp"

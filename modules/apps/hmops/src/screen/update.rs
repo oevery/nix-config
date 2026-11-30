@@ -2,10 +2,15 @@ use super::*;
 use rustix::{
     event::{poll, PollFd, PollFlags},
     fs::{fcntl_setfl, OFlags},
-    process::{ioctl_tiocsctty, setsid},
+    process::{ioctl_tiocsctty, kill_process_group, setsid, test_kill_process_group, Pid, Signal},
     termios::Winsize,
 };
-use std::{fs::File, io::Read, os::unix::process::CommandExt, process::Child};
+use std::{
+    fs::File,
+    io::Read,
+    os::unix::process::CommandExt,
+    process::{Child, ExitStatus},
+};
 
 const HISTORY: usize = 256;
 
@@ -39,8 +44,15 @@ pub(super) struct CommandPane {
     child: Child,
     terminal: File,
     parser: Box<vt100::Parser>,
-    interrupted: bool,
+    interrupt: Interrupt,
     pending: Vec<u8>,
+}
+
+enum Interrupt {
+    None,
+    Forwarded,
+    Grace(Instant),
+    Killing,
 }
 
 fn winsize(rows: u16, cols: u16) -> Winsize {
@@ -53,41 +65,65 @@ fn winsize(rows: u16, cols: u16) -> Winsize {
 }
 
 impl CommandPane {
-    pub fn start(step: Step, rows: u16, cols: u16) -> Reply<Self> {
-        let interactive = step.interactive();
-        let mut cmd = step.command(interactive)?;
-        (|| -> io::Result<Self> {
-            let pty = rustix_openpty::openpty(None, Some(&winsize(rows, cols)))?;
-            let terminal = File::from(pty.controller);
-            fcntl_setfl(&terminal, OFlags::NONBLOCK)?;
-            if interactive {
-                cmd.stdin(pty.user.try_clone()?);
-            }
-            cmd.env("TERM", "dumb")
-                .stdout(pty.user.try_clone()?)
-                .stderr(pty.user);
-            // After stdio redirection, attach /dev/tty to this pane for sudo and git.
-            // Only session and terminal syscalls may run between fork and exec.
-            unsafe {
-                cmd.pre_exec(move || {
-                    setsid()?;
-                    if interactive {
-                        ioctl_tiocsctty(std::os::fd::BorrowedFd::borrow_raw(2))?;
-                    }
-                    Ok(())
-                });
-            }
-            Ok(Self {
-                child: cmd.spawn()?,
-                terminal,
-                parser: Box::new(vt100::Parser::new(rows, cols, HISTORY)),
-                interrupted: false,
-                pending: Vec::new(),
-            })
-        })()
-        .map_err(|err| format!("无法启动{}：{err}", step.label))
+    pub fn start(mut cmd: Command, interactive: bool, rows: u16, cols: u16) -> io::Result<Self> {
+        let pty = rustix_openpty::openpty(None, Some(&winsize(rows, cols)))?;
+        let terminal = File::from(pty.controller);
+        fcntl_setfl(&terminal, OFlags::NONBLOCK)?;
+        if interactive {
+            cmd.stdin(pty.user.try_clone()?);
+        }
+        cmd.env("TERM", "dumb")
+            .stdout(pty.user.try_clone()?)
+            .stderr(pty.user);
+        // After stdio redirection, attach /dev/tty to this pane for sudo and git.
+        // Only session and terminal syscalls may run between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                setsid()?;
+                if interactive {
+                    ioctl_tiocsctty(std::os::fd::BorrowedFd::borrow_raw(2))?;
+                }
+                Ok(())
+            });
+        }
+        Ok(Self {
+            child: cmd.spawn()?,
+            terminal,
+            parser: Box::new(vt100::Parser::new(rows, cols, HISTORY)),
+            interrupt: Interrupt::None,
+            pending: Vec::new(),
+        })
     }
 
+    pub fn interrupt(&mut self) -> io::Result<()> {
+        if matches!(self.interrupt, Interrupt::None) && self.child.try_wait()?.is_none() {
+            kill_process_group(Pid::from_child(&self.child), Signal::Int)?;
+            self.interrupt = Interrupt::Grace(Instant::now());
+        }
+        Ok(())
+    }
+    fn exit_status(&mut self) -> io::Result<Option<ExitStatus>> {
+        let group = Pid::from_child(&self.child);
+        if let Interrupt::Grace(started) = self.interrupt {
+            // Keep the leader's PID reserved until the last signal to its group.
+            if started.elapsed() < Duration::from_millis(350) {
+                return Ok(None);
+            }
+            match kill_process_group(group, Signal::Kill) {
+                Ok(()) | Err(rustix::io::Errno::SRCH) => self.interrupt = Interrupt::Killing,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let status = self.child.try_wait()?;
+        if status.is_some() && matches!(self.interrupt, Interrupt::Killing) {
+            match test_kill_process_group(group) {
+                Ok(()) => return Ok(None),
+                Err(rustix::io::Errno::SRCH) => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(status)
+    }
     pub fn screen(&self) -> &vt100::Screen {
         self.parser.screen()
     }
@@ -96,7 +132,7 @@ impl CommandPane {
         if interactive {
             self.input()?;
         }
-        let status = self.child.try_wait()?;
+        let status = self.exit_status()?;
         let mut buf = [0; 8192];
         // Bound work per frame even when a build writes continuously.
         for _ in 0..32 {
@@ -114,7 +150,7 @@ impl CommandPane {
                 Err(err) => return Err(err),
             }
             return Ok(status.map(|status| {
-                if self.interrupted {
+                if !matches!(self.interrupt, Interrupt::None) {
                     Err("用户中断".into())
                 } else if status.success() {
                     Ok(())
@@ -150,7 +186,9 @@ impl CommandPane {
             };
             let (width, height) = terminal::size()?;
             let interrupt = buf[..n].contains(&3);
-            self.interrupted |= interrupt;
+            if interrupt {
+                self.interrupt = Interrupt::Forwarded;
+            }
             if view::fits(width, height) {
                 self.pending.extend_from_slice(&buf[..n]);
             } else if interrupt {
@@ -190,8 +228,10 @@ impl CommandPane {
 
 impl Drop for CommandPane {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
+        if matches!(self.interrupt, Interrupt::Grace(_))
+            || matches!(self.child.try_wait(), Ok(None))
+        {
+            let _ = kill_process_group(Pid::from_child(&self.child), Signal::Kill);
             let _ = self.child.wait();
         }
     }

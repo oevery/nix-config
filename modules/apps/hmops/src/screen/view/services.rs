@@ -83,14 +83,16 @@ pub(super) fn detail(
         0,
         Line::styled(format!("{} / 服务管理", module.name()), bold()),
     );
-    let refreshing = if state
-        .services
-        .get(&module)
-        .is_some_and(|s| s.query.is_some())
-    {
-        " · 刷新中"
-    } else {
-        ""
+    let service = state.services.get(&module);
+    let refreshing = match service {
+        Some(s) if s.requested || s.query.is_some() => {
+            if s.value.is_null() {
+                " · 读取中"
+            } else {
+                " · 刷新中"
+            }
+        }
+        _ => "",
     };
     row(
         frame,
@@ -98,6 +100,17 @@ pub(super) fn detail(
         1,
         format!("服务状态  {}{refreshing}", module_state(module, state)),
     );
+    if let Some(service) = service.filter(|s| s.show_details && !s.value.is_null()) {
+        let value = &service.value;
+        let details = if let Some(reason) = value["error"].as_str() {
+            reason.to_owned()
+        } else {
+            ["LoadState", "ActiveState", "SubState"]
+                .map(|key| format!("{key}={}", value[key].as_str().unwrap_or("—")))
+                .join("  ")
+        };
+        row(frame, area, 2, details);
+    }
     let actions = after(area, 3);
     SelectableList::new(actions, state.focus).labels(frame, hits, labels, state.content_focused());
     let receipt = after(actions, labels.len() as u16 + 1);
@@ -111,19 +124,7 @@ pub(super) fn detail(
                 Err(reason) => ("失败", reason),
             };
             dashboard::section(frame, receipt, &format!("{} · {status}", action.label()));
-            let preview = Paragraph::new(text.as_str()).wrap(Wrap { trim: false });
-            let body = after(receipt, 1);
-            let height = body.height.min(2);
-            let more = preview.line_count(body.width) > usize::from(height);
-            frame.render_widget(preview, Rect { height, ..body });
-            if more {
-                shortcut_row(
-                    frame,
-                    hits,
-                    after(body, height),
-                    &[Key(Char('o'), "展开输出")],
-                );
-            }
+            output_preview(frame, hits, after(receipt, 1), text);
         }
         None => {}
     }

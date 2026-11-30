@@ -1,18 +1,10 @@
 use super::*;
-use crossterm::{
-    cursor::MoveTo,
-    event::{DisableBracketedPaste, EnableBracketedPaste},
-};
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions, Termios};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-
-pub(super) enum Page {
-    Authorization,
-    Command,
-}
 
 pub(super) struct Display {
     pub ui: Terminal<CrosstermBackend<io::Stdout>>,
@@ -92,44 +84,28 @@ impl Display {
         Ok(())
     }
 
-    pub fn native<T>(
+    pub fn authorize<T>(
         &mut self,
-        page: Page,
         title: &str,
         work: impl FnOnce() -> Reply<T>,
     ) -> io::Result<Reply<T>> {
         let raw = tcgetattr(io::stdin())?;
         let mut mode = self.cooked.clone();
-        if matches!(page, Page::Authorization) {
-            mode.local_modes
-                .remove(LocalModes::ECHO | LocalModes::ECHONL);
-        }
+        mode.local_modes
+            .remove(LocalModes::ECHO | LocalModes::ECHONL);
         self.paste(false)?;
         self.badge.sync([None, None])?;
         self.mouse(false)?;
         self.ui.clear()?;
-        match page {
-            Page::Authorization => {
-                self.ui.draw(|frame| view::authorization(frame, title))?;
-            }
-            Page::Command => {
-                execute!(io::stdout(), MoveTo(0, 0), crossterm::cursor::Show)?;
-                print!("HMOPS / {title}\r\n\r\n");
-                io::stdout().flush()?;
-            }
-        }
+        self.ui.draw(|frame| view::authorization(frame, title))?;
         tcsetattr(io::stdin(), OptionalActions::Flush, &mode)?;
         let result = work();
         tcsetattr(io::stdin(), OptionalActions::Flush, &raw)?;
         let interrupted = self.interrupted();
         if !interrupted {
-            match &result {
-                Err(reason) => {
-                    eprintln!("\r\n{reason}\r");
-                    self.wait_for_return()?;
-                }
-                Ok(_) if matches!(page, Page::Command) => self.wait_for_return()?,
-                _ => {}
+            if let Err(reason) = &result {
+                eprintln!("\r\n{reason}\r");
+                self.wait_for_return()?;
             }
         }
         self.mouse(true)?;

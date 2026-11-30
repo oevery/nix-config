@@ -32,7 +32,7 @@ use std::{
 };
 use update::{CommandPane, Receipt, Worker};
 
-use display::{Display, Page};
+use display::Display;
 type Reply<T> = Result<T, String>;
 fn spawn<T: Send + 'static>(
     work: impl FnOnce() -> Reply<T> + Send + 'static,
@@ -147,11 +147,16 @@ enum ServiceRun {
     Running(ActionId, Receiver<Reply<String>>),
     Finished(ActionId, Reply<String>),
 }
+enum HostCheck {
+    Running(CommandPane),
+    Finished(Reply<()>, String),
+}
 #[derive(Default)]
 struct ServiceStatus {
     value: Value,
     query: Option<StatusQuery>,
     requested: bool,
+    show_details: bool,
 }
 impl ServiceStatus {
     fn poll(&mut self, module: Module) -> Option<Value> {
@@ -195,6 +200,7 @@ struct State {
     hinted: Option<String>,
     outlet: Outlet,
     note: String,
+    host_check: Option<HostCheck>,
     job: Option<UpdateJob>,
     report: Vec<Receipt>,
     report_mode: Option<Mode>,
@@ -224,6 +230,7 @@ impl State {
     }
     fn nav_enabled(&self) -> bool {
         self.job.is_none()
+            && !self.checking_host()
             && self.palette.is_none()
             && !matches!(
                 self.overlay,
@@ -232,6 +239,9 @@ impl State {
     }
     fn content_focused(&self) -> bool {
         !self.header_focus && self.palette.is_none() && matches!(self.overlay, Overlay::None)
+    }
+    fn checking_host(&self) -> bool {
+        matches!(self.host_check, Some(HostCheck::Running(_)))
     }
     fn open_logs(&mut self, module: Module) {
         let mut previous = std::mem::replace(&mut self.overlay, Overlay::None);
@@ -286,26 +296,39 @@ impl State {
             }
         }
     }
-    fn open_service_output(&mut self, host: &Host) {
-        let Some(module) = self.route.module() else {
-            return;
+    fn open_output(&mut self, host: &Host) {
+        let (action, section, text) = match self.route {
+            Route::Maintenance => {
+                let Some(HostCheck::Finished(_, text)) = &self.host_check else {
+                    return;
+                };
+                (Check, "维护", text.as_str())
+            }
+            Route::Module(module, _) => {
+                let Some(ServiceRun::Finished(action, result)) = self.service_runs.get(&module)
+                else {
+                    return;
+                };
+                (
+                    *action,
+                    module.name(),
+                    result.as_deref().unwrap_or_else(|reason| reason),
+                )
+            }
+            _ => return,
         };
-        let Some(ServiceRun::Finished(action, result)) = self.service_runs.get(&module) else {
-            return;
-        };
-        let text = result.as_deref().unwrap_or_else(|reason| reason);
         if text.is_empty() {
             return;
         }
         let mut reader = Reader::text(
-            format!("{} / {} / 输出", module.name(), action.label()),
+            format!("{section} / {} / 输出", action.label()),
             text.into(),
         );
         reader.wrap = true;
         self.focus = self
             .items(host)
             .iter()
-            .position(|id| id == action)
+            .position(|id| *id == action)
             .unwrap_or(self.focus);
         self.header_focus = false;
         self.home_target = self.route.section();
@@ -492,30 +515,6 @@ impl State {
     fn animate(&mut self, effect: Transition) {
         self.transition = (self.motion == "full").then(|| (effect, Instant::now()));
     }
-    fn foreground(
-        &mut self,
-        display: &mut Display,
-        action: ActionId,
-        work: impl FnOnce() -> Reply<String>,
-    ) -> Reply<()> {
-        let authorization = action.module() == Some(Module::Mihomo);
-        let page = if authorization {
-            Page::Authorization
-        } else {
-            Page::Command
-        };
-        let result = display
-            .native(page, action.label(), || {
-                let message = work()?;
-                if !authorization {
-                    println!("{message}");
-                }
-                Ok(message)
-            })
-            .map_err(|e| e.to_string())?;
-        self.note = result.unwrap_or_else(|reason| format!("× {reason}"));
-        Ok(())
-    }
     fn dispatch(
         &mut self,
         action: ActionId,
@@ -527,9 +526,12 @@ impl State {
             self.note = "更新正在执行，请等待本步骤结束".into();
             return Ok(());
         }
+        if action == Check && self.route != Route::Maintenance {
+            self.go(Route::Maintenance);
+        }
         if matches!(
             action,
-            Engine | Health | Control(Module::Magpie | Module::Multica, _)
+            Check | Status(_) | Engine | Health | Control(Module::Magpie | Module::Multica, _)
         ) {
             self.focus = self
                 .items(host)
@@ -537,15 +539,18 @@ impl State {
                 .position(|id| *id == action)
                 .unwrap_or(self.focus);
             self.list_scroll = None;
-            if matches!(
-                action
-                    .module()
-                    .and_then(|module| self.service_runs.get(&module)),
-                Some(ServiceRun::Running(..))
-            ) {
-                return Ok(());
-            }
             self.note.clear();
+        }
+        if matches!(
+            action,
+            Engine | Health | Control(Module::Magpie | Module::Multica, _)
+        ) && matches!(
+            action
+                .module()
+                .and_then(|module| self.service_runs.get(&module)),
+            Some(ServiceRun::Running(..))
+        ) {
+            return Ok(());
         }
         if !confirmed && action.impact().is_some() {
             self.overlay = Overlay::Confirm(action, false);
@@ -555,11 +560,7 @@ impl State {
             Open(module) => self.open_detail(Route::Module(module, Tab::Overview), host),
             Subscriptions => {
                 match display
-                    .native(
-                        Page::Authorization,
-                        "读取订阅列表",
-                        subscriptions::Panel::load,
-                    )
+                    .authorize("读取订阅列表", subscriptions::Panel::load)
                     .map_err(|e| e.to_string())?
                 {
                     Ok(panel) => self.overlay = Overlay::Subscriptions(panel),
@@ -654,43 +655,58 @@ impl State {
                     ServiceRun::Running(action, spawn(move || service_command(action))),
                 );
             }
-            UpdateSource | Control(Module::Mihomo, _) | Check => {
+            Check => {
+                let size = display.ui.size().map_err(|e| e.to_string())?;
+                let mut cmd = Command::new("hc");
+                cmd.stdin(Stdio::null());
+                self.host_check = Some(
+                    match CommandPane::start(
+                        cmd,
+                        false,
+                        size.height.max(1),
+                        dashboard::Layout::new(size.width, size.height)
+                            .area
+                            .width
+                            .max(1),
+                    ) {
+                        Ok(pane) => HostCheck::Running(pane),
+                        Err(err) => {
+                            HostCheck::Finished(Err(format!("无法启动 hc：{err}")), String::new())
+                        }
+                    },
+                );
+            }
+            UpdateSource | Control(Module::Mihomo, _) => {
                 if matches!(action, Control(Module::Mihomo, _))
                     && !actions::module_actions(Module::Mihomo, &self.status).contains(&action)
                 {
                     self.note = "当前状态不支持此操作，请刷新后重试".into();
                     return Ok(());
                 }
-                if action.module() == Some(Module::Mihomo)
-                    && matches!(self.outlet, Outlet::Waiting(..))
-                {
+                if matches!(self.outlet, Outlet::Waiting(..)) {
                     self.note = "请等待当前出口探测完成".into();
                     return Ok(());
                 }
-                self.foreground(display, action, || run_privileged_or_check(action))?;
-                if action.module() == Some(Module::Mihomo) {
-                    self.outlet = Outlet::Idle;
-                    self.interface.clear();
-                    self.hinted = None;
-                    self.status = Value::Null;
-                    self.refresh();
-                }
+                self.note = display
+                    .authorize(action.label(), || run_privileged(action))
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or_else(|reason| format!("× {reason}"));
+                self.outlet = Outlet::Idle;
+                self.interface.clear();
+                self.hinted = None;
+                self.status = Value::Null;
+                self.refresh();
             }
             Status(module) => {
-                self.overlay = Overlay::Reader(Reader::text(
-                    format!("{} / 服务状态", module.name()),
-                    output(
-                        "systemctl",
-                        &[
-                            "--user",
-                            "show",
-                            "-p",
-                            "LoadState,ActiveState,SubState",
-                            module.unit(),
-                        ],
-                    )
-                    .unwrap_or_else(|reason| reason),
-                ))
+                let service = self.services.entry(module).or_default();
+                service.show_details = true;
+                // Publish a completed read; share one that's still in flight.
+                if let Some(value) = service.poll(module) {
+                    service.value = value;
+                }
+                if service.query.is_none() {
+                    service.requested = true;
+                }
             }
             Entry => self.note = "默认网关：127.0.0.1:63430；自定义监听以本机服务配置为准。".into(),
         }
@@ -698,6 +714,15 @@ impl State {
     }
     fn tick(&mut self, host: &Host, size: ratatui::layout::Size) -> Reply<bool> {
         let mut dirty = false;
+        if let Some(HostCheck::Running(pane)) = &mut self.host_check {
+            if let Some(result) = pane
+                .poll(false, &mut dirty)
+                .unwrap_or_else(|err| Some(Err(err.to_string())))
+            {
+                self.host_check = Some(HostCheck::Finished(result, pane.transcript()));
+                dirty = true;
+            }
+        }
         for (&module, run) in &mut self.service_runs {
             if let ServiceRun::Running(action, rx) = run {
                 if let Some(result) = poll(rx) {
@@ -771,7 +796,10 @@ impl State {
                     job.worker = Some(Worker::Check(spawn(move || step.execute(false, true))));
                     None
                 }
-                None => match CommandPane::start(step, rows, cols) {
+                None => match step.command(step.interactive()).and_then(|cmd| {
+                    CommandPane::start(cmd, step.interactive(), rows, cols)
+                        .map_err(|err| format!("无法启动{}：{err}", step.label))
+                }) {
                     Ok(pane) => {
                         job.worker = Some(Worker::Command(pane));
                         dirty = true;
@@ -884,7 +912,7 @@ fn service_command(action: ActionId) -> Reply<String> {
             .to_owned())
     }
 }
-fn run_privileged_or_check(action: ActionId) -> Reply<String> {
+fn run_privileged(action: ActionId) -> Reply<String> {
     match action {
         UpdateSource => subscriptions::apply_message(&["config", "update", "--json"]),
         Control(Module::Mihomo, verb) => {
@@ -895,10 +923,6 @@ fn run_privileged_or_check(action: ActionId) -> Reply<String> {
                 "操作完成"
             }
             .into())
-        }
-        Check => {
-            command("hc", &[])?;
-            Ok("检查完成".into())
         }
         _ => Err("非前台操作".into()),
     }
@@ -1111,7 +1135,7 @@ fn key(
         }
         KeyCode::Char('/') => state.activate_nav(dashboard::Target::Search),
         KeyCode::Char('?') => state.overlay = Overlay::Help,
-        KeyCode::Char('o') => state.open_service_output(host),
+        KeyCode::Char('o') => state.open_output(host),
         KeyCode::Char('r') if state.route == Route::Module(Module::Mihomo, Tab::Overview) => {
             if state.query.is_none() {
                 state.refresh();
@@ -1234,6 +1258,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         hinted: None,
         outlet: Outlet::Idle,
         note: String::new(),
+        host_check: None,
         job: None,
         report: vec![],
         report_mode: None,
@@ -1365,7 +1390,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         }
         if !event::poll(Duration::from_millis(if animation {
             30
-        } else if state.job.is_some() {
+        } else if state.job.is_some() || state.checking_host() {
             40
         } else if loading.is_some() && full_motion {
             100
@@ -1391,7 +1416,11 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                     dirty |= panel.paste(&text);
                 }
             }
-            Event::Mouse(click) if view::fits(size.width, size.height) && state.job.is_none() => {
+            Event::Mouse(click)
+                if view::fits(size.width, size.height)
+                    && state.job.is_none()
+                    && !state.checking_host() =>
+            {
                 let current = display.ui.size().map_err(|e| e.to_string())?;
                 if !drawn_size.is_some_and(|rect| {
                     rect.width == current.width && rect.height == current.height
@@ -1419,7 +1448,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                         MouseEventKind::Down(MouseButton::Left),
                         Some(view::Hit::Key(KeyCode::Char('o'))),
                     ) => {
-                        state.open_service_output(host);
+                        state.open_output(host);
                         None
                     }
                     (MouseEventKind::Down(MouseButton::Left), Some(view::Hit::Key(code))) => {
@@ -1465,6 +1494,17 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
             }
             Event::Key(pressed) => {
                 if pressed.kind != KeyEventKind::Press {
+                    continue;
+                }
+                if let Some(HostCheck::Running(pane)) = &mut state.host_check {
+                    if pressed.code == KeyCode::Char('c')
+                        && pressed.modifiers.contains(KeyModifiers::CONTROL)
+                    {
+                        if let Err(err) = pane.interrupt() {
+                            state.note = format!("中断失败：{err}");
+                            dirty = true;
+                        }
+                    }
                     continue;
                 }
                 if state.job.is_some() {

@@ -82,6 +82,56 @@ fn maintenance(frame: &mut Frame, hits: &mut Hits, area: Rect, items: &[ActionId
         })
         .collect();
     described_items(frame, hits, area, &entries, state);
+    let receipt = after(area, entries.len() as u16 + 2);
+    let body = after(receipt, 1);
+    match &state.host_check {
+        Some(HostCheck::Running(pane)) => {
+            dashboard::section(frame, receipt, "检查主机配置 · 执行中");
+            terminal_output(frame, body, pane, false);
+        }
+        Some(HostCheck::Finished(result, output)) => {
+            let status = match result {
+                Ok(()) => "已完成".into(),
+                Err(reason) if reason == "用户中断" => "已中断".into(),
+                Err(reason) => format!("失败 · {reason}"),
+            };
+            dashboard::section(frame, receipt, &format!("检查主机配置 · {status}"));
+            output_preview(frame, hits, body, output);
+        }
+        None => {}
+    }
+}
+fn terminal_output(frame: &mut Frame, output: Rect, pane: &CommandPane, interactive: bool) {
+    let screen = pane.screen();
+    // Resize the viewport, keeping the step's terminal grid and history intact.
+    let (y, x) = screen.cursor_position();
+    let top = y.saturating_add(1).saturating_sub(output.height);
+    let left = x.saturating_add(1).saturating_sub(output.width);
+    for (i, text) in screen
+        .rows(left, output.width)
+        .skip(top.into())
+        .take(output.height.into())
+        .enumerate()
+    {
+        row(frame, output, i as u16, text);
+    }
+    if interactive && !screen.hide_cursor() && !output.is_empty() {
+        frame.set_cursor_position((output.x + (x - left), output.y + (y - top)));
+    }
+}
+fn output_preview(frame: &mut Frame, hits: &mut Hits, body: Rect, text: &str) {
+    let preview = Paragraph::new(text).wrap(Wrap { trim: false });
+    let height = body.height.min(2);
+    let more = preview.line_count(body.width) > usize::from(height);
+    frame.render_widget(preview, Rect { height, ..body });
+    if more {
+        shortcut_row(
+            frame,
+            hits,
+            after(body, height),
+            &[Key(Char('o'), "展开输出")],
+        );
+    }
 }
 fn described_items(
     frame: &mut Frame,
@@ -365,6 +415,7 @@ pub(super) fn draw(
         let hint = match &state.job {
             Some(job) if job.steps[job.index].interactive() => "更新仍在执行 · Ctrl+C 中断",
             Some(_) => "更新仍在执行",
+            None if state.checking_host() => "主机检查仍在执行 · Ctrl+C 中断",
             None => "q 退出；其他操作已暂停",
         };
         row(frame, bounds, 1, hint);
@@ -518,7 +569,9 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
             }
         }
     };
-    if let Some(job) = &state.job {
+    if state.checking_host() {
+        shortcuts = vec![Hint("Ctrl+C 中断主机检查")];
+    } else if let Some(job) = &state.job {
         shortcuts = if job.steps[job.index].interactive() {
             vec![Hint("按命令提示输入"), Hint("Ctrl+C 中断当前步骤")]
         } else {

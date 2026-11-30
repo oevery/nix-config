@@ -107,22 +107,7 @@ pub(super) fn draw(
         );
         let output = after(context, 1);
         if let Some(Worker::Command(pane)) = &job.worker {
-            let screen = pane.screen();
-            // Resize the viewport, keeping the step's terminal grid and history intact.
-            let (y, x) = screen.cursor_position();
-            let top = y.saturating_add(1).saturating_sub(output.height);
-            let left = x.saturating_add(1).saturating_sub(output.width);
-            for (i, text) in screen
-                .rows(left, output.width)
-                .skip(top.into())
-                .take(output.height.into())
-                .enumerate()
-            {
-                row(frame, output, i as u16, text);
-            }
-            if steps[job.index].interactive() && !screen.hide_cursor() && !output.is_empty() {
-                frame.set_cursor_position((output.x + (x - left), output.y + (y - top)));
-            }
+            terminal_output(frame, output, pane, steps[job.index].interactive());
         }
         return;
     }
