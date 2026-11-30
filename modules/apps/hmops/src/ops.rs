@@ -32,10 +32,13 @@ impl Step {
             args,
         }
     }
-    pub fn foreground(&self) -> bool {
-        !matches!(self.program, "flu") && !self.args.contains(&"--porcelain")
+    pub fn preflight(&self) -> bool {
+        self.args.contains(&"--porcelain")
     }
-    pub fn execute(&self, interactive: bool, quiet: bool) -> Result<(), String> {
+    pub fn interactive(&self) -> bool {
+        self.program != "flu" && !self.preflight()
+    }
+    pub fn command(&self, interactive: bool) -> Result<Command, String> {
         let mut cmd = Command::new(self.program);
         cmd.current_dir(repo()?);
         if !interactive {
@@ -47,7 +50,11 @@ impl Step {
             }
         }
         cmd.args(self.args);
-        if self.args.contains(&"--porcelain") {
+        Ok(cmd)
+    }
+    pub fn execute(&self, interactive: bool, quiet: bool) -> Result<(), String> {
+        let mut cmd = self.command(interactive)?;
+        if self.preflight() {
             let result = cmd.output().map_err(|err| err.to_string())?;
             if !result.status.success() {
                 return Err("无法读取仓库状态".into());

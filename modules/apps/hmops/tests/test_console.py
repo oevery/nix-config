@@ -3,6 +3,7 @@ import os
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -98,10 +99,10 @@ class ConsoleTest(unittest.TestCase):
         x, y = self.position(label, last)
         self.tmux("send-keys", "-t", "fixture", "-l", f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
 
-    def see(self, *texts):
+    def see(self, *texts, target="fixture"):
         deadline = time.monotonic() + 5
         while True:
-            frame = self.tmux("capture-pane", "-pt", "fixture")
+            frame = self.tmux("capture-pane", "-pt", target)
             if all(text in frame for text in texts):
                 return frame
             if time.monotonic() > deadline:
@@ -366,6 +367,86 @@ class ConsoleTest(unittest.TestCase):
                 self.fail("SIGINT did not exit the idle console")
             time.sleep(.03)
         self.assertEqual(self.tmux("display-message", "-pt", "fixture", "#{pane_dead_status}").strip(), "0")
+
+    def start_update(self, width, hms=None):
+        (self.root / ".config/home-manager").mkdir(parents=True)
+        programs = {
+            "git": 'case "$1" in pull) echo fast-forward;; esac',
+            "flu": '''test "$HMOPS_NONINTERACTIVE" = 1 || exit 1
+echo lock-updated >&2
+i=0; while [ "$i" -lt 80 ]; do echo "lock-line-$i"; i=$((i + 1)); done''',
+            "hms": hms or '''trap 'exit 0' INT
+stty -echo < /dev/tty || exit 1
+i=1; while [ "$i" -le 8 ]; do echo "prepare-$i"; i=$((i + 1)); done
+printf 'fixture-confirm> ' > /dev/tty
+IFS= read -r reply < /dev/tty || exit 1
+test "$reply" = "fixture-answer" && echo applied''',
+            "mise": 'echo tools-updated; touch "$HOME/finished"',
+        }
+        for program, script in programs.items():
+            path = self.root / program
+            path.write_text("#!/bin/sh\n" + script + "\n")
+            path.chmod(0o700)
+        self.start(width, 24)
+        self.keys("/", "日常更新", "Enter")
+        self.click("执行此计划")
+        self.click("[ 执行此计划 ]")
+        self.see("fixture-confirm>")
+
+    def test_update_live_output_and_step_receipts(self):
+        self.start_update(104)
+        self.tmux("resize-window", "-t", "fixture", "-x", "79", "-y", "24")
+        self.see("更新仍在执行")
+        self.tmux("resize-window", "-t", "fixture", "-x", "80", "-y", "24")
+        self.see("prepare-8", "fixture-confirm>")
+        self.keys("fixture-answer", "Enter")
+        self.see("更新完成", "tools-updated")
+        self.click("查看本次执行记录")
+        self.see("fast-forward", "lock-updated")
+        self.tmux("send-keys", "-t", "fixture", "-N", "100", "Down")
+        self.see("prepare-8", "fixture-confirm>", "tools-updated")
+        self.keys("/")
+        self.keys("fixture-answer", "Enter")
+        self.see("没有匹配行")
+
+    def test_update_interrupt_skips_remaining_steps(self):
+        self.start_update(80)
+        self.keys("C-c")
+        self.see("已停止", "用户中断", "未执行", "更新全局工具")
+        self.assertFalse((self.root / "finished").exists())
+
+    def test_update_interrupt_in_small_window(self):
+        self.start_update(80)
+        self.tmux("resize-window", "-t", "fixture", "-x", "79", "-y", "24")
+        self.see("更新仍在执行")
+        self.keys("fixture-answer", "Enter")
+        self.keys("C-c")
+        self.see("其他操作已暂停")
+        self.tmux("resize-window", "-t", "fixture", "-x", "80", "-y", "24")
+        self.see("已停止", "用户中断")
+        self.assertFalse((self.root / "finished").exists())
+
+    def test_update_forwards_native_editing_keys(self):
+        probe = self.root / "keys.py"
+        probe.write_text("""import os, sys, tty
+from pathlib import Path
+tty.setraw(0)
+print('fixture-confirm>', flush=True)
+data = bytearray()
+while not data.endswith(b'\\r'):
+    data.extend(os.read(0, 1))
+Path(sys.argv[1]).write_text(data.hex())
+""")
+        command = [sys.executable, str(probe)]
+        self.start_update(104, "exec " + shlex.join([*command, str(self.root / "forwarded")]))
+        self.tmux("new-window", "-d", "-t", "fixture", "-n", "native",
+                  "exec " + shlex.join([*command, str(self.root / "native")]))
+        self.see("fixture-confirm>", target="fixture:native")
+        keys = ("M-f", "Delete", "Home", "End", "C-Left", "S-Right", "BSpace", "中", "Enter")
+        self.tmux("send-keys", "-t", "fixture:native", *keys)
+        self.keys(*keys)
+        self.see("更新完成")
+        self.assertEqual((self.root / "forwarded").read_text(), (self.root / "native").read_text())
 
     def test_wheel_pauses_logs_and_modal_owns_input(self):
         (self.root / "history").write_text("".join(f"log-{i:02d}\n" for i in range(40)))

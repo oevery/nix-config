@@ -6,6 +6,7 @@ mod overview;
 mod reader;
 mod subscriptions;
 mod theme;
+mod update;
 mod view;
 use crate::ops::{command, failure, output, repo, Host, Mode, Step};
 use actions::{ActionId, ActionId::*, Module, Tab};
@@ -28,6 +29,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use update::{CommandPane, Receipt, Worker};
 
 use display::{Display, Page};
 type Reply<T> = Result<T, String>;
@@ -136,7 +138,9 @@ struct LogOrigin {
 struct UpdateJob {
     steps: Vec<Step>,
     index: usize,
-    worker: Option<Receiver<Reply<()>>>,
+    worker: Option<Worker>,
+    started: Instant,
+    elapsed: u64,
 }
 struct State {
     route: Route,
@@ -167,7 +171,7 @@ struct State {
     outlet: Outlet,
     note: String,
     job: Option<UpdateJob>,
-    report: Vec<String>,
+    report: Vec<Receipt>,
     report_mode: Option<Mode>,
     motion: String,
     opened: Instant,
@@ -472,6 +476,9 @@ impl State {
             ServiceControls => self.controls_open = !self.controls_open,
             Plan(mode) => self.open_detail(Route::Plan(mode), host),
             Apply(mode) => {
+                if self.route != Route::Plan(mode) {
+                    self.open_detail(Route::Plan(mode), host);
+                }
                 self.report.clear();
                 self.report_mode = Some(mode);
                 self.note.clear();
@@ -480,6 +487,8 @@ impl State {
                     steps: host.steps(mode),
                     index: 0,
                     worker: None,
+                    started: Instant::now(),
+                    elapsed: 0,
                 });
             }
             Logs(module) => self.open_logs(module),
@@ -518,7 +527,11 @@ impl State {
             UpdateReport => {
                 self.overlay = Overlay::Reader(Reader::text(
                     "主机更新 / 执行记录".into(),
-                    self.report.join("\n"),
+                    self.report
+                        .iter()
+                        .map(Receipt::text)
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
                 ))
             }
             Refresh => {
@@ -590,7 +603,7 @@ impl State {
         }
         Ok(())
     }
-    fn tick(&mut self, host: &Host, display: &mut Display) -> Reply<bool> {
+    fn tick(&mut self, host: &Host, size: ratatui::layout::Size) -> Reply<bool> {
         let mut dirty = false;
         if self.route == Route::Services && self.refresh_services {
             let host = host.clone();
@@ -652,40 +665,58 @@ impl State {
             dirty |= reader.poll();
         }
         if let Some(job) = &mut self.job {
+            let elapsed = job.started.elapsed().as_secs();
+            dirty |= job.elapsed != elapsed;
+            job.elapsed = elapsed;
             let step = job.steps[job.index];
-            let result = if let Some(rx) = &job.worker {
-                poll(rx)
-            } else if step.foreground() {
-                Some(
-                    display
-                        .native(Page::UpdateStep, step.label, || step.execute(true, false))
-                        .map_err(|e| e.to_string())?,
-                )
-            } else {
-                job.worker = Some(spawn(move || step.execute(false, true)));
-                None
+            let output = view::plan_output(size, job.steps.len());
+            let (rows, cols) = (output.height.max(1), output.width.max(1));
+            let result = match &mut job.worker {
+                Some(Worker::Check(rx)) => poll(rx),
+                Some(Worker::Command(pane)) => pane
+                    .poll(step.interactive(), &mut dirty)
+                    .unwrap_or_else(|err| Some(Err(err.to_string()))),
+                None if step.preflight() => {
+                    job.worker = Some(Worker::Check(spawn(move || step.execute(false, true))));
+                    None
+                }
+                None => match CommandPane::start(step, rows, cols) {
+                    Ok(pane) => {
+                        job.worker = Some(Worker::Command(pane));
+                        dirty = true;
+                        None
+                    }
+                    Err(reason) => Some(Err(reason)),
+                },
             };
             if let Some(result) = result {
-                job.worker = None;
-                match result {
-                    Ok(()) => {
-                        self.report.push(format!("✓ {}", step.label));
-                        job.index += 1;
-                        if job.index == job.steps.len() {
-                            self.job = None;
-                            self.note = "更新完成".into();
-                        }
+                let output = match job.worker.take() {
+                    Some(Worker::Command(mut pane)) => pane.transcript(),
+                    _ => String::new(),
+                };
+                let failed = result.is_err();
+                self.report.push(Receipt {
+                    label: step.label,
+                    output,
+                    result: Some(result.map_err(|reason| failure(&job.steps, job.index, reason))),
+                });
+                job.index += 1;
+                job.started = Instant::now();
+                job.elapsed = 0;
+                if failed {
+                    for step in &job.steps[job.index..] {
+                        self.report.push(Receipt {
+                            label: step.label,
+                            result: None,
+                            output: String::new(),
+                        });
                     }
-                    Err(reason) => {
-                        self.report
-                            .push(format!("× {}", failure(&job.steps, job.index, reason)));
-                        for step in &job.steps[job.index + 1..] {
-                            self.report.push(format!("— {} · 未执行", step.label));
-                        }
-                        self.job = None;
-                        self.focus = 0;
-                        self.note = "更新已停止，工作区未自动回滚".into();
-                    }
+                    self.job = None;
+                    self.focus = 0;
+                    self.note = "更新已停止，工作区未自动回滚".into();
+                } else if job.index == job.steps.len() {
+                    self.job = None;
+                    self.note = "更新完成".into();
                 }
                 dirty = true;
             }
@@ -1101,12 +1132,18 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
     }
     .map(|effect| (effect, Instant::now()));
     let mut hits = view::Hits::default();
-    let mut drawn_size = None;
+    let mut drawn_size: Option<ratatui::layout::Rect> = None;
     let mut loading_frame = None;
     let mut dirty = true;
     while !display.interrupted() {
-        dirty |= state.tick(host, &mut display)?;
         let size = display.ui.size().map_err(|e| e.to_string())?;
+        dirty |=
+            drawn_size.is_none_or(|rect| rect.width != size.width || rect.height != size.height);
+        dirty |= state.tick(host, size)?;
+        let pane_input = state.job.as_ref().is_some_and(|job| {
+            job.steps[job.index].interactive() && matches!(job.worker, Some(Worker::Command(_)))
+        });
+        display.mouse(!pane_input).map_err(|e| e.to_string())?;
         let url_input = matches!(&state.overlay, Overlay::Subscriptions(panel) if matches!(panel.mode, subscriptions::Mode::Url { .. }));
         display.paste(url_input).map_err(|e| e.to_string())?;
         if state.compact != (size.width < 104) {
@@ -1199,8 +1236,13 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 .map_err(|err| err.to_string())?;
             dirty = false;
         }
+        if pane_input {
+            continue;
+        }
         if !event::poll(Duration::from_millis(if animation {
             30
+        } else if state.job.is_some() {
+            40
         } else if loading.is_some() && full_motion {
             100
         } else {
@@ -1294,6 +1336,9 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 if pressed.kind != KeyEventKind::Press {
                     continue;
                 }
+                if state.job.is_some() {
+                    continue;
+                }
                 if matches!(state.overlay, Overlay::Subscriptions(_))
                     && !KeyModifiers::SHIFT.contains(pressed.modifiers)
                 {
@@ -1303,7 +1348,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 dirty = true;
                 let size = display.ui.size().map_err(|e| e.to_string())?;
                 if !view::fits(size.width, size.height) {
-                    if pressed.code == KeyCode::Char('q') && state.job.is_none() {
+                    if pressed.code == KeyCode::Char('q') {
                         break;
                     }
                     continue;

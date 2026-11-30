@@ -12,7 +12,6 @@ use std::sync::{
 pub(super) enum Page {
     Authorization,
     Command,
-    UpdateStep,
 }
 
 pub(super) struct Display {
@@ -22,6 +21,7 @@ pub(super) struct Display {
     interrupted: Arc<AtomicBool>,
     handler: signal_hook::SigId,
     paste: bool,
+    mouse: bool,
 }
 
 impl Display {
@@ -41,6 +41,7 @@ impl Display {
             interrupted,
             handler,
             paste: false,
+            mouse: true,
         })
     }
 
@@ -58,6 +59,18 @@ impl Display {
 
     pub fn interrupted(&self) -> bool {
         self.interrupted.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn mouse(&mut self, enabled: bool) -> io::Result<()> {
+        if self.mouse != enabled {
+            if enabled {
+                execute!(io::stdout(), EnableMouseCapture)?;
+            } else {
+                execute!(io::stdout(), DisableMouseCapture)?;
+            }
+            self.mouse = enabled;
+        }
+        Ok(())
     }
 
     fn wait_for_return(&self) -> io::Result<()> {
@@ -93,13 +106,13 @@ impl Display {
         }
         self.paste(false)?;
         self.badge.sync([None, None])?;
-        execute!(io::stdout(), DisableMouseCapture)?;
+        self.mouse(false)?;
         self.ui.clear()?;
         match page {
             Page::Authorization => {
                 self.ui.draw(|frame| view::authorization(frame, title))?;
             }
-            Page::Command | Page::UpdateStep => {
+            Page::Command => {
                 execute!(io::stdout(), MoveTo(0, 0), crossterm::cursor::Show)?;
                 print!("HMOPS / {title}\r\n\r\n");
                 io::stdout().flush()?;
@@ -119,7 +132,7 @@ impl Display {
                 _ => {}
             }
         }
-        execute!(io::stdout(), EnableMouseCapture)?;
+        self.mouse(true)?;
         self.ui.clear()?;
         Ok(result.map_err(|reason| {
             if interrupted {

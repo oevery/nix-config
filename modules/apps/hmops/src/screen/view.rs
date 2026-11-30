@@ -6,6 +6,7 @@ use KeyCode::{Char, Enter, Esc};
 use Shortcut::{Hint, Key};
 mod logs;
 mod plan;
+pub(super) use plan::output as plan_output;
 mod services;
 use ratatui::{
     layout::Rect,
@@ -378,11 +379,12 @@ pub(super) fn draw(
     let bounds = frame.area();
     if !fits(bounds.width, bounds.height) {
         row(frame, bounds, 0, "请放大到至少 80×24");
-        if state.job.is_none() {
-            row(frame, bounds, 1, "q 退出；其他操作已暂停");
-        } else {
-            row(frame, bounds, 1, "更新仍在执行");
-        }
+        let hint = match &state.job {
+            Some(job) if job.steps[job.index].interactive() => "更新仍在执行 · Ctrl+C 中断",
+            Some(_) => "更新仍在执行",
+            None => "q 退出；其他操作已暂停",
+        };
+        row(frame, bounds, 1, hint);
         return;
     }
     dashboard::header(frame, state, graphic, slide);
@@ -528,8 +530,12 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
             }
         }
     };
-    if state.job.is_some() {
-        shortcuts = vec![Hint("更新进行中")];
+    if let Some(job) = &state.job {
+        shortcuts = if job.steps[job.index].interactive() {
+            vec![Hint("按命令提示输入"), Hint("Ctrl+C 中断当前步骤")]
+        } else {
+            vec![Hint("更新进行中")]
+        };
     } else if state.header_focus && state.nav_enabled() {
         shortcuts = vec![
             Hint("顶栏   ←→ 选择"),
