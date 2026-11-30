@@ -245,12 +245,12 @@ fn route(frame: &mut Frame, hits: &mut Hits, area: Rect, host: &Host, state: &St
             if items.is_empty() {
                 row(frame, area, 2, "本机没有配置此栏目的项目");
             } else if state.route == Route::Services {
-                if let Some(query) = &state.services_query {
+                if let Some(query) = state.content_query() {
                     loading(
                         frame,
                         after(area, 1),
                         query,
-                        state.services.is_some(),
+                        state.services.values().any(|s| !s.value.is_null()),
                         "服务状态",
                         state.motion == "full",
                     );
@@ -265,30 +265,13 @@ fn route(frame: &mut Frame, hits: &mut Hits, area: Rect, host: &Host, state: &St
                 services::overview(frame, hits, area, &items, state);
                 return;
             }
-            row(
-                frame,
-                area,
-                0,
-                Line::styled(
-                    format!(
-                        "{} / {}",
-                        module.name(),
-                        if module != Module::Mihomo {
-                            "服务管理"
-                        } else {
-                            "网络诊断"
-                        }
-                    ),
-                    bold(),
-                ),
-            );
-            let top = if module == Module::Mihomo {
-                path(frame, after(area, 2), state);
-                8
-            } else {
-                2
-            };
-            SelectableList::new(after(area, top), state.focus).labels(
+            if module != Module::Mihomo {
+                services::detail(frame, hits, area, module, &labels, state);
+                return;
+            }
+            row(frame, area, 0, Line::styled("Mihomo / 网络诊断", bold()));
+            path(frame, after(area, 2), state);
+            SelectableList::new(after(area, 8), state.focus).labels(
                 frame,
                 hits,
                 &labels,
@@ -483,8 +466,6 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
             row(frame, body, 2, reader.notice.clone());
             let data = after(body, 3);
             let filtered = reader.matching();
-            let start = hits.reader_start(reader, filtered.len(), data.height);
-            let end = (start + usize::from(data.height)).min(filtered.len());
             if filtered.is_empty() {
                 row(
                     frame,
@@ -498,9 +479,16 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
                         ""
                     },
                 );
-            }
-            for (idx, line) in filtered[start..end].iter().enumerate() {
-                row(frame, data, idx as u16, clean(line));
+            } else if reader.wrap {
+                let text = Paragraph::new(filtered.join("\n")).wrap(Wrap { trim: false });
+                let start = hits.reader_start(reader, text.line_count(data.width), data.height);
+                frame.render_widget(text.scroll((start.min(u16::MAX.into()) as u16, 0)), data);
+            } else {
+                let start = hits.reader_start(reader, filtered.len(), data.height);
+                let end = (start + usize::from(data.height)).min(filtered.len());
+                for (idx, line) in filtered[start..end].iter().enumerate() {
+                    row(frame, data, idx as u16, clean(line));
+                }
             }
             if reader.editing {
                 vec![Key(Enter, "应用筛选"), Key(Esc, "结束输入")]

@@ -35,24 +35,7 @@ pub(super) fn list(
             Module::Multica => "本机任务执行器与日志",
             Module::Magpie => "网关状态、健康检查与管理入口",
         };
-        let status = state.services.as_ref().map_or("—", |snapshot| {
-            let data = &snapshot["services"][module.name().to_ascii_lowercase()];
-            if module == Module::Mihomo {
-                service_state(data)
-            } else if data["LoadState"] == "loaded" {
-                match data["ActiveState"].as_str() {
-                    Some("active") if data["SubState"] == "running" => "运行中",
-                    Some("active") => "已激活",
-                    Some("inactive") => "已停止",
-                    Some("failed") => "失败",
-                    Some("activating") => "启动中",
-                    Some("deactivating") => "停止中",
-                    _ => "未知",
-                }
-            } else {
-                "未知"
-            }
-        });
+        let status = module_state(module, state);
         let line = 0;
         list_item(frame, names, index, module.name(), state);
         row(frame, states, line, Line::styled(status, style));
@@ -60,6 +43,91 @@ pub(super) fn list(
     });
 }
 
+fn module_state(module: Module, state: &State) -> &'static str {
+    let Some(data) = state
+        .services
+        .get(&module)
+        .map(|s| &s.value)
+        .filter(|value| !value.is_null())
+    else {
+        return "—";
+    };
+    if module == Module::Mihomo {
+        return service_state(data);
+    }
+    if data["LoadState"] != "loaded" {
+        return "未知";
+    }
+    match data["ActiveState"].as_str() {
+        Some("active") if data["SubState"] == "running" => "运行中",
+        Some("active") => "已激活",
+        Some("inactive") => "已停止",
+        Some("failed") => "失败",
+        Some("activating") => "启动中",
+        Some("deactivating") => "停止中",
+        _ => "未知",
+    }
+}
+
+pub(super) fn detail(
+    frame: &mut Frame,
+    hits: &mut Hits,
+    area: Rect,
+    module: Module,
+    labels: &[String],
+    state: &State,
+) {
+    row(
+        frame,
+        area,
+        0,
+        Line::styled(format!("{} / 服务管理", module.name()), bold()),
+    );
+    let refreshing = if state
+        .services
+        .get(&module)
+        .is_some_and(|s| s.query.is_some())
+    {
+        " · 刷新中"
+    } else {
+        ""
+    };
+    row(
+        frame,
+        area,
+        1,
+        format!("服务状态  {}{refreshing}", module_state(module, state)),
+    );
+    let actions = after(area, 3);
+    SelectableList::new(actions, state.focus).labels(frame, hits, labels, state.content_focused());
+    let receipt = after(actions, labels.len() as u16 + 1);
+    match state.service_runs.get(&module) {
+        Some(ServiceRun::Running(action, _)) => {
+            dashboard::section(frame, receipt, &format!("{} · 执行中", action.label()));
+        }
+        Some(ServiceRun::Finished(action, result)) => {
+            let (status, text) = match result {
+                Ok(text) => ("已完成", text),
+                Err(reason) => ("失败", reason),
+            };
+            dashboard::section(frame, receipt, &format!("{} · {status}", action.label()));
+            let preview = Paragraph::new(text.as_str()).wrap(Wrap { trim: false });
+            let body = after(receipt, 1);
+            let height = body.height.min(2);
+            let more = preview.line_count(body.width) > usize::from(height);
+            frame.render_widget(preview, Rect { height, ..body });
+            if more {
+                shortcut_row(
+                    frame,
+                    hits,
+                    after(body, height),
+                    &[Key(Char('o'), "展开输出")],
+                );
+            }
+        }
+        None => {}
+    }
+}
 fn service_state(status: &Value) -> &'static str {
     match status["state"].as_str() {
         Some("running") => "运行中",

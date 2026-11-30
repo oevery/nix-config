@@ -59,4 +59,6 @@ Agent 可在更新命令末尾加 `--json`：不请求人工认证，结果包�
 - **Multica**：区分服务状态、日志和执行环境。OMP 版本只证明 CLI 可调用，不能代替实际派单。见 [runner 说明](../multica/README.md)。
 - **Magpie**：分别检查用户服务和网关健康，管理页入口不显示密钥，不读取或导出服务环境。见 [网关说明](../magpie/README.md)。
 
+Multica 和 Magpie 的检查结果显示在服务详情页。启动、停止和重启需要确认，完成后自动查询服务状态。输出超过预览区域时，点击「展开输出」或按 `o` 阅读和筛选，`Esc` 返回刚才的操作。
+
 **开发预览：** 本目录执行 `cargo build --locked`。在临时 `$XDG_CONFIG_HOME/hmops/host.json` 写入 `{"name":"preview","system":"aarch64-darwin","modules":["apps/mihomo"]}`（平台按本机替换），使用该环境启动 `target/debug/hmops tui`。要取得实际状态和回执，`PATH` 需包含本仓库对应版本的 `mihomoctl`。清单只控制展示，不隔离真实操作；只预览时可进入设备名输入后按 Esc，不必发请求或更改服务。

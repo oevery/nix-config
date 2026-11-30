@@ -139,6 +139,89 @@ class ConsoleTest(unittest.TestCase):
                 self.keys("Escape")
                 self.see("➤ Multica")
 
+    def test_user_service_controls_refresh_in_place(self):
+        self.set_modules(["mihomo", "multica", "magpie"])
+        ctl = self.root / "systemctl"
+        ctl.write_text("""#!/bin/sh
+test "$1" = --user || exit 2
+case "$2" in
+  show)
+    echo LoadState=loaded
+    if test -f "$HOME/$4"; then echo ActiveState=active; echo SubState=running
+    else echo ActiveState=inactive; fi;;
+  start|restart) echo "$2" > "$HOME/$3";;
+  stop) rm -f "$HOME/$3";;
+  *) exit 2;;
+esac
+""")
+        ctl.chmod(0o700)
+        (self.root / "hold-status").touch()
+        self.start(80, 24)
+        self.click("服务")
+        self.see("➤ Mihomo", "正在刷新服务状态", "已停止")
+        for module, unit in (("Multica", "multica-daemon.service"), ("Magpie", "magpie.service")):
+            self.keys("/", f"管理 {module}", "Enter")
+            self.see(f"{module} / 服务管理", "已停止")
+            self.click("启动服务")
+            self.keys("Escape")
+            self.see("➤ 启动服务")
+            self.assertFalse((self.root / unit).exists())
+            for action, status in (("启动服务", "运行中"), ("停止服务", "已停止"), ("重启服务", "运行中")):
+                self.click(action)
+                self.click(f"[ {action} ]")
+                self.see(f"{action} · 已完成", f"服务状态  {status}", f"➤ {action}")
+            self.assertEqual((self.root / unit).read_text().strip(), "restart")
+        self.click("总览")
+        (self.root / "magpie.service").unlink()
+        self.keys("/", "管理 Magpie", "Enter")
+        self.see("Magpie / 服务管理", "服务状态  已停止")
+
+    def test_service_snapshot_preserves_selected_search_action(self):
+        self.set_modules(["mihomo", "multica", "magpie"])
+        hold = self.root / "hold-status"
+        hold.touch()
+        self.set_status("stopped")
+        self.start(80, 24)
+        self.click("服务")
+        self.keys("/", "启动服务", "Down")
+        self.see("➤ 服务  /  Magpie · 启动服务")
+        hold.unlink()
+        self.see("Mihomo · 启动服务", "➤ 服务  /  Magpie · 启动服务")
+        self.keys("Enter")
+        self.see("Magpie / 启动服务")
+
+    def test_service_checks_keep_output_and_focus(self):
+        self.set_modules(["multica", "magpie"])
+        omp = self.root / "omp"
+        omp.write_text("#!/bin/sh\ntest \"$1\" = --version && echo 'omp fixture-version'\n")
+        omp.chmod(0o700)
+        magpie = self.root / "magpie"
+        magpie.write_text("""#!/bin/sh
+test "$1" = healthcheck || exit 2
+echo called >> "$HOME/health-calls"
+while test -e "$HOME/hold"; do sleep .03; done
+echo gateway-unreachable >&2
+printf '%110s%s\\n' details long-line-end >&2
+echo last-diagnostic >&2
+exit 7
+""")
+        magpie.chmod(0o700)
+        (self.root / "hold").touch()
+        self.start(80, 24)
+        self.keys("/", "检查执行环境", "Enter")
+        self.see("Multica / 服务管理", "➤ 检查执行环境", "omp fixture-version")
+        self.keys("/", "检查网关健康", "Enter")
+        self.see("检查网关健康 · 执行中")
+        self.keys("Enter", "Tab")
+        self.see("返回内容")
+        (self.root / "hold").unlink()
+        self.see("Magpie / 服务管理", "检查网关健康 · 失败", "gateway-unreachable")
+        self.click("展开输出")
+        self.see("Magpie / 检查网关健康 / 输出", "long-line-end", "last-diagnostic")
+        self.keys("Escape")
+        self.see("➤ 检查网关健康", "gateway-unreachable")
+        self.assertEqual((self.root / "health-calls").read_text().splitlines(), ["called"])
+
     def test_tab_indicator_survives_mouse_release_during_transition(self):
         self.start(104, 24, motion="full")
         self.click("服务")

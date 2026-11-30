@@ -12,6 +12,47 @@ pub struct Host {
     pub system: String,
     pub modules: Vec<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Module {
+    Mihomo,
+    Multica,
+    Magpie,
+}
+impl Module {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mihomo => "Mihomo",
+            Self::Multica => "Multica",
+            Self::Magpie => "Magpie",
+        }
+    }
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Mihomo => "mihomo.service",
+            Self::Multica => "multica-daemon.service",
+            Self::Magpie => "magpie.service",
+        }
+    }
+    pub fn status(self) -> Result<Value, String> {
+        if self == Self::Mihomo {
+            return serde_json::from_str(&output("mihomoctl", &["status", "--json"])?)
+                .map_err(|_| "模块返回无效状态".into());
+        }
+        let text = output(
+            "systemctl",
+            &[
+                "--user",
+                "show",
+                "--property=LoadState,ActiveState,SubState",
+                self.unit(),
+            ],
+        )?;
+        Ok(json!(text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect::<std::collections::BTreeMap<_, _>>()))
+    }
+}
 #[derive(PartialEq, Clone, Copy)]
 pub enum Mode {
     Sync,
@@ -138,40 +179,18 @@ impl Host {
             .iter()
             .any(|entry| entry.strip_prefix("apps/") == Some(module))
     }
+    pub fn service_modules(&self) -> impl Iterator<Item = Module> + '_ {
+        [Module::Multica, Module::Magpie, Module::Mihomo]
+            .into_iter()
+            .filter(|module| self.has(&module.name().to_ascii_lowercase()))
+    }
     pub fn status(&self) -> Value {
         let mut services = serde_json::Map::new();
-        for (name, unit) in [
-            ("multica", "multica-daemon.service"),
-            ("magpie", "magpie.service"),
-        ] {
-            if self.has(name) {
-                services.insert(
-                    name.into(),
-                    match output(
-                        "systemctl",
-                        &[
-                            "--user",
-                            "show",
-                            "--property=LoadState,ActiveState,SubState",
-                            unit,
-                        ],
-                    ) {
-                        Ok(text) => json!(text
-                            .lines()
-                            .filter_map(|line| line.split_once('='))
-                            .collect::<std::collections::BTreeMap<_, _>>()),
-                        Err(reason) => json!({"error":reason}),
-                    },
-                );
-            }
-        }
-        if self.has("mihomo") {
+        for module in self.service_modules() {
             services.insert(
-                "mihomo".into(),
-                output("mihomoctl", &["status", "--json"])
-                    .and_then(|text| {
-                        serde_json::from_str(&text).map_err(|_| "模块返回无效状态".into())
-                    })
+                module.name().to_ascii_lowercase(),
+                module
+                    .status()
                     .unwrap_or_else(|reason| json!({"error":reason})),
             );
         }

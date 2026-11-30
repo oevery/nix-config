@@ -1,27 +1,5 @@
+pub(super) use crate::ops::Module;
 use crate::ops::{Host, Mode};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Module {
-    Mihomo,
-    Multica,
-    Magpie,
-}
-impl Module {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Mihomo => "Mihomo",
-            Self::Multica => "Multica",
-            Self::Magpie => "Magpie",
-        }
-    }
-    pub fn unit(self) -> &'static str {
-        match self {
-            Self::Mihomo => "mihomo.service",
-            Self::Multica => "multica-daemon.service",
-            Self::Magpie => "magpie.service",
-        }
-    }
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
     Overview,
