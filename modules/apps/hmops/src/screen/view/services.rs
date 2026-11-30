@@ -252,6 +252,7 @@ pub(super) fn subscriptions_popup(
                     Key(Enter, "应用"),
                     Key(Char('a'), "添加"),
                     Key(Char('d'), "移除"),
+                    Key(Char('r'), "刷新"),
                     Key(Esc, "返回"),
                 ],
             )
@@ -261,6 +262,26 @@ pub(super) fn subscriptions_popup(
             (
                 "下一步输入隐藏的 HTTPS 地址；添加只登记，不下载或切换。".into(),
                 vec![Key(Enter, "继续"), Key(Esc, "取消")],
+            )
+        }
+        Mode::Url { name, value } => {
+            row(frame, inner, 0, format!("添加订阅  {name}"));
+            row(
+                frame,
+                inner,
+                2,
+                format!(
+                    "HTTPS 地址  {}▏",
+                    "•".repeat(value.chars().take(32).count())
+                ),
+            );
+            (
+                if panel.notice.is_empty() {
+                    "可粘贴完整链接。添加后保留当前订阅。".into()
+                } else {
+                    panel.notice.clone()
+                },
+                vec![Key(Enter, "添加"), Key(Esc, "取消")],
             )
         }
         Mode::Confirm {

@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import signal
 import subprocess
 import tempfile
 import time
@@ -15,7 +16,17 @@ case "$*" in
   'status --json')
     while test -e "$HOME/hold-status"; do sleep 0.03; done
     cat "$HOME/status";;
-  'subscription list --json') cat "$HOME/subscriptions";;
+  'subscription list --json')
+    if test -e "$HOME/require-auth"; then
+      printf 'fixture-auth> ' > /dev/tty
+      IFS= read -r reply < /dev/tty && test "$reply" = 'fixture-pass' || exit 1
+    fi
+    cat "$HOME/subscriptions";;
+  'subscription add --stdin -- sample')
+    IFS= read -r url && test "$url" = 'https://example.invalid/fixture-only' || exit 2
+    touch "$HOME/added";;
+  'subscription remove --id 43')
+    echo '未找到指定订阅' >&2; exit 1;;
   'logs -n 100 -f')
     exec 3<> "$HOME/release"
     echo $$ >> "$HOME/follows"
@@ -274,6 +285,87 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(frame.splitlines()[-1].strip(), "[Esc] 返回")
         self.click("[Esc] 返回")
         self.see("配置状态", "›维护")
+
+    def test_native_authorization_stays_in_alternate_screen(self):
+        (self.root / "subscriptions").write_text('{"subscriptions":[]}')
+        (self.root / "require-auth").touch()
+        self.start(104, 24)
+        self.services()
+        for response in ("rejected", "interrupt", "accepted"):
+            self.click("管理订阅")
+            self.click("[ 管理订阅 ]")
+            self.see("HMOPS / 系统授权", "fixture-auth>")
+            if response == "interrupt":
+                self.keys("C-c")
+                self.see("操作已中断")
+            else:
+                self.keys("fixture-pass" if response == "accepted" else "wrong", "Enter")
+                if response == "rejected":
+                    frame = self.see("按 Enter 返回 hmops")
+                    self.assertEqual(self.tmux("display-message", "-pt", "fixture", "#{alternate_on}").strip(), "1")
+                    self.assertNotIn("wrong", frame)
+                    self.keys("C-c")
+                    self.see("控制器操作未成功")
+                else:
+                    self.see("没有可显示的订阅")
+
+    def test_subscription_link_paste_cancel_and_submit(self):
+        (self.root / "subscriptions").write_text('{"subscriptions":[]}')
+        self.start(80, 24)
+        self.services()
+        self.click("管理订阅")
+        self.click("[ 管理订阅 ]")
+        for cancel in (True, False):
+            self.click("[a] 添加")
+            self.keys("sample", "Enter")
+            self.see("HTTPS 地址")
+            url = "https://example.invalid/fixture-only"
+            if not cancel:
+                self.tmux("set-buffer", url + "\nsecond-line")
+                self.tmux("paste-buffer", "-p", "-t", "fixture")
+                self.see("请粘贴单行地址")
+            self.tmux("set-buffer", url)
+            self.tmux("paste-buffer", "-p", "-t", "fixture")
+            frame = self.see("••••")
+            self.assertNotRegex(frame, r"fixture-only|example\.invalid")
+            if cancel:
+                self.click("[Esc] 取消")
+                self.see("没有可显示的订阅")
+                self.assertFalse((self.root / "added").exists())
+            else:
+                self.keys("C-c")
+                self.click("[↵] 添加")
+                self.see("已添加订阅，未应用或切换")
+                self.assertTrue((self.root / "added").exists())
+
+    def test_failed_subscription_change_can_refresh_in_place(self):
+        data = self.root / "subscriptions"
+        data.write_text(json.dumps({"subscriptions": [{"id": 43, "name": "obsolete"}]}))
+        self.start(104, 24)
+        self.services()
+        self.click("管理订阅")
+        self.click("[ 管理订阅 ]")
+        self.see("#43")
+        data.write_text(json.dumps({"active_id": 8, "subscriptions": [{"id": 8, "name": "current"}]}))
+        self.click("[d] 移除")
+        self.click("[ 移除订阅 ]")
+        self.see("未找到指定订阅", "按 Enter 返回 hmops")
+        self.keys("Enter")
+        self.assertNotIn("#43", self.see("按 r 刷新列表"))
+        self.click("[r] 刷新")
+        self.see("#8", "当前  current")
+
+    def test_sigint_exits_idle_console(self):
+        self.start(80, 24)
+        self.tmux("set-option", "-p", "-t", "fixture", "remain-on-exit", "on")
+        pid = int(self.tmux("display-message", "-pt", "fixture", "#{pane_pid}"))
+        os.kill(pid, signal.SIGINT)
+        deadline = time.monotonic() + 5
+        while self.tmux("display-message", "-pt", "fixture", "#{pane_dead}").strip() != "1":
+            if time.monotonic() > deadline:
+                self.fail("SIGINT did not exit the idle console")
+            time.sleep(.03)
+        self.assertEqual(self.tmux("display-message", "-pt", "fixture", "#{pane_dead_status}").strip(), "0")
 
     def test_wheel_pauses_logs_and_modal_owns_input(self):
         (self.root / "history").write_text("".join(f"log-{i:02d}\n" for i in range(40)))

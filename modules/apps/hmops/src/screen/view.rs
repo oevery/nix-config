@@ -300,6 +300,31 @@ fn route(frame: &mut Frame, hits: &mut Hits, area: Rect, host: &Host, state: &St
 pub(super) fn fits(width: u16, height: u16) -> bool {
     width >= 80 && height >= 24
 }
+pub(super) fn authorization(frame: &mut Frame, title: &str) {
+    let area = frame.area();
+    if !fits(area.width, area.height) {
+        row(frame, area, 0, "HMOPS / 系统授权");
+        frame.set_cursor_position((0, 1.min(area.height.saturating_sub(1))));
+        return;
+    }
+    let dialog = Dialog::open(
+        frame,
+        &mut Hits::default(),
+        "HMOPS / 系统授权",
+        68,
+        13,
+        None,
+    );
+    row(
+        frame,
+        dialog.body,
+        0,
+        Line::styled(title.to_owned(), bold()),
+    );
+    row(frame, dialog.body, 1, "如需授权，请按系统提示操作。");
+    row(frame, dialog.footer, 0, "Ctrl+C 中断");
+    frame.set_cursor_position((dialog.body.x, dialog.body.y + 3));
+}
 fn search_popup(
     frame: &mut Frame,
     hits: &mut Hits,

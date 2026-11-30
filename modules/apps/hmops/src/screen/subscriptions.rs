@@ -24,6 +24,10 @@ pub(super) enum Mode {
     #[default]
     List,
     Name(String),
+    Url {
+        name: String,
+        value: String,
+    },
     Confirm {
         confirm: bool,
         remove: bool,
@@ -34,20 +38,6 @@ pub(super) enum Effect {
     Stay,
     Close,
     Changed,
-}
-
-pub(super) fn terminal<T>(
-    display: &mut Display,
-    work: impl FnOnce() -> Reply<T>,
-) -> Reply<Reply<T>> {
-    leave().map_err(|err| err.to_string())?;
-    let result = work();
-    if let Err(reason) = &result {
-        eprintln!("{reason}\n按 Enter 返回控制台。");
-        let _ = io::stdin().read_line(&mut String::new());
-    }
-    *display = enter()?;
-    Ok(result)
 }
 
 fn invoke(args: &[&str], input: Option<&str>) -> Reply<Vec<u8>> {
@@ -88,6 +78,27 @@ impl Panel {
             .map_err(|_| "无法解析订阅列表，请检查控制器版本".into())
     }
 
+    pub fn paste(&mut self, text: &str) -> bool {
+        let Mode::Url { value, .. } = &mut self.mode else {
+            return false;
+        };
+        if text.chars().any(char::is_control) {
+            self.notice = "请粘贴单行地址。".into();
+        } else {
+            value.push_str(text);
+            self.notice.clear();
+        }
+        true
+    }
+
+    fn invalidate(&mut self, reason: String) {
+        self.subscriptions.clear();
+        self.active_id = None;
+        self.focus = 0;
+        self.scroll = None;
+        self.notice = format!("{reason}；按 r 刷新列表。");
+    }
+
     pub fn key(&mut self, code: KeyCode, display: &mut Display) -> Reply<Effect> {
         let code = match &mut self.mode {
             Mode::Confirm { confirm, .. } => view::confirmation_key(confirm, code),
@@ -96,7 +107,9 @@ impl Panel {
         let selected = self.subscriptions.get(self.focus).map(|entry| entry.id);
         let result = match (&mut self.mode, code) {
             (Mode::List, KeyCode::Esc) => return Ok(Effect::Close),
+            (Mode::List, KeyCode::Char('r')) => Ok(String::new()),
             (_, KeyCode::Esc) => {
+                self.notice.clear();
                 self.mode = Mode::List;
                 return Ok(Effect::Stay);
             }
@@ -110,6 +123,7 @@ impl Panel {
                 return Ok(Effect::Stay);
             }
             (Mode::List, KeyCode::Char('a')) => {
+                self.notice.clear();
                 self.mode = Mode::Name(String::new());
                 return Ok(Effect::Stay);
             }
@@ -142,32 +156,77 @@ impl Panel {
                 return Ok(Effect::Stay);
             }
             (Mode::Name(name), KeyCode::Enter) if !name.trim().is_empty() => {
-                terminal(display, || {
-                    let url =
-                        rpassword::prompt_password("完整配置 HTTPS 地址（不回显；留空取消）：")
-                            .map_err(|err| err.to_string())?;
-                    if url.is_empty() {
-                        return Ok("已取消添加".into());
-                    }
-                    invoke(
-                        &["subscription", "add", "--stdin", "--", name.trim()],
-                        Some(&url),
-                    )?;
-                    Ok("已添加订阅，未应用或切换".into())
-                })?
+                self.mode = Mode::Url {
+                    name: name.trim().to_owned(),
+                    value: String::new(),
+                };
+                return Ok(Effect::Stay);
             }
-            (Mode::Confirm { remove, id, .. }, KeyCode::Char('y')) => terminal(display, || {
-                if *remove {
-                    invoke(&["subscription", "remove", "--id", &id.to_string()], None)?;
-                    Ok("已移除订阅".into())
-                } else {
-                    apply_message(&["subscription", "use", "--id", &id.to_string(), "--json"])
+            (Mode::Url { value, .. }, KeyCode::Backspace) => {
+                value.pop();
+                self.notice.clear();
+                return Ok(Effect::Stay);
+            }
+            (Mode::Url { value, .. }, KeyCode::Char(ch)) if !ch.is_control() => {
+                value.push(ch);
+                self.notice.clear();
+                return Ok(Effect::Stay);
+            }
+            (Mode::Url { name, value }, KeyCode::Enter) => {
+                if !value
+                    .get(..8)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+                    || value.len() == 8
+                    || value.chars().any(char::is_whitespace)
+                {
+                    self.notice = "请输入完整的单行 HTTPS 地址。".into();
+                    return Ok(Effect::Stay);
                 }
-            })?,
+                display
+                    .native(Page::Authorization, "添加订阅", || {
+                        invoke(&["subscription", "add", "--stdin", "--", name], Some(value))?;
+                        Ok("已添加订阅，未应用或切换".into())
+                    })
+                    .map_err(|e| e.to_string())?
+            }
+            (Mode::Confirm { remove, id, .. }, KeyCode::Char('y')) => display
+                .native(
+                    Page::Authorization,
+                    if *remove {
+                        "移除订阅"
+                    } else {
+                        "应用订阅"
+                    },
+                    || {
+                        if *remove {
+                            invoke(&["subscription", "remove", "--id", &id.to_string()], None)?;
+                            Ok("已移除订阅".into())
+                        } else {
+                            apply_message(&[
+                                "subscription",
+                                "use",
+                                "--id",
+                                &id.to_string(),
+                                "--json",
+                            ])
+                        }
+                    },
+                )
+                .map_err(|e| e.to_string())?,
             _ => return Ok(Effect::Stay),
         };
-        let notice = result.unwrap_or_else(|reason| format!("× {reason}"));
-        match terminal(display, Self::load)? {
+        self.mode = Mode::List;
+        let notice = match result {
+            Ok(notice) => notice,
+            Err(reason) => {
+                self.invalidate(format!("× {reason}"));
+                return Ok(Effect::Changed);
+            }
+        };
+        match display
+            .native(Page::Authorization, "刷新订阅列表", Self::load)
+            .map_err(|e| e.to_string())?
+        {
             Ok(mut fresh) => {
                 fresh.focus = selected
                     .and_then(|id| fresh.subscriptions.iter().position(|entry| entry.id == id))
@@ -176,11 +235,11 @@ impl Panel {
                 self.notice = notice;
             }
             Err(reason) => {
-                self.subscriptions.clear();
-                self.active_id = None;
-                self.focus = 0;
-                self.mode = Mode::List;
-                self.notice = format!("{notice}；列表未刷新：{reason}");
+                self.invalidate(
+                    format!("{notice} 列表未刷新：{reason}")
+                        .trim_start()
+                        .to_owned(),
+                );
             }
         }
         Ok(Effect::Changed)

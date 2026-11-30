@@ -1,6 +1,7 @@
 mod actions;
 mod badge;
 mod dashboard;
+mod display;
 mod overview;
 mod reader;
 mod subscriptions;
@@ -10,8 +11,8 @@ use crate::ops::{command, failure, output, repo, Host, Mode, Step};
 use actions::{ActionId, ActionId::*, Module, Tab};
 use crossterm::{
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseButton,
-        MouseEventKind,
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+        MouseButton, MouseEventKind,
     },
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
@@ -28,7 +29,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Display = Terminal<CrosstermBackend<io::Stdout>>;
+use display::{Display, Page};
 type Reply<T> = Result<T, String>;
 fn spawn<T: Send + 'static>(
     work: impl FnOnce() -> Reply<T> + Send + 'static,
@@ -64,11 +65,6 @@ impl StatusQuery {
     fn result(&self) -> Option<Reply<Value>> {
         poll(&self.reply)
     }
-}
-fn enter() -> Reply<Display> {
-    terminal::enable_raw_mode().map_err(|e| e.to_string())?;
-    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture).map_err(|e| e.to_string())?;
-    Terminal::new(CrosstermBackend::new(io::stdout())).map_err(|e| e.to_string())
 }
 fn leave() -> io::Result<()> {
     terminal::disable_raw_mode()?;
@@ -156,7 +152,6 @@ struct State {
     overview: overview::Overview,
     home_target: dashboard::Target,
     header_focus: bool,
-    reentered: bool,
     palette: Option<(String, usize)>,
     capacity: Option<(u64, u8)>,
     status: Value,
@@ -422,17 +417,25 @@ impl State {
     fn foreground(
         &mut self,
         display: &mut Display,
+        action: ActionId,
         work: impl FnOnce() -> Reply<String>,
     ) -> Reply<()> {
-        leave().map_err(|err| err.to_string())?;
-        let result = work();
-        self.note = result.unwrap_or_else(|reason| format!("× {reason}"));
-        println!("{}\n按 Enter 返回控制台。", self.note);
-        io::stdin()
-            .read_line(&mut String::new())
+        let authorization = action.module() == Some(Module::Mihomo);
+        let page = if authorization {
+            Page::Authorization
+        } else {
+            Page::Command
+        };
+        let result = display
+            .native(page, action.label(), || {
+                let message = work()?;
+                if !authorization {
+                    println!("{message}");
+                }
+                Ok(message)
+            })
             .map_err(|e| e.to_string())?;
-        *display = enter()?;
-        self.reentered = true;
+        self.note = result.unwrap_or_else(|reason| format!("× {reason}"));
         Ok(())
     }
     fn dispatch(
@@ -453,11 +456,17 @@ impl State {
         match action {
             Open(module) => self.open_detail(Route::Module(module, Tab::Overview), host),
             Subscriptions => {
-                match subscriptions::terminal(display, subscriptions::Panel::load)? {
+                match display
+                    .native(
+                        Page::Authorization,
+                        "读取订阅列表",
+                        subscriptions::Panel::load,
+                    )
+                    .map_err(|e| e.to_string())?
+                {
                     Ok(panel) => self.overlay = Overlay::Subscriptions(panel),
                     Err(reason) => self.note = reason,
                 }
-                self.reentered = true;
                 self.refresh();
             }
             ServiceControls => self.controls_open = !self.controls_open,
@@ -544,7 +553,7 @@ impl State {
                     self.note = "请等待当前出口探测完成".into();
                     return Ok(());
                 }
-                self.foreground(display, || run_privileged_or_check(action))?;
+                self.foreground(display, action, || run_privileged_or_check(action))?;
                 if action.module() == Some(Module::Mihomo) {
                     self.outlet = Outlet::Idle;
                     self.interface.clear();
@@ -569,7 +578,7 @@ impl State {
                     .unwrap_or_else(|reason| reason),
                 ))
             }
-            Health | Engine => self.foreground(display, || {
+            Health | Engine => self.foreground(display, action, || {
                 if action == Health {
                     command("magpie", &["healthcheck"])?;
                 } else {
@@ -647,18 +656,11 @@ impl State {
             let result = if let Some(rx) = &job.worker {
                 poll(rx)
             } else if step.foreground() {
-                leave().map_err(|e| e.to_string())?;
-                println!("控制台 › {}", step.label);
-                let result = step.execute(true, false);
-                if let Err(reason) = &result {
-                    println!("{reason}\n按 Enter 返回执行记录。");
-                    io::stdin()
-                        .read_line(&mut String::new())
-                        .map_err(|e| e.to_string())?;
-                }
-                *display = enter()?;
-                self.reentered = true;
-                Some(result)
+                Some(
+                    display
+                        .native(Page::UpdateStep, step.label, || step.execute(true, false))
+                        .map_err(|e| e.to_string())?,
+                )
             } else {
                 job.worker = Some(spawn(move || step.execute(false, true)));
                 None
@@ -838,7 +840,6 @@ fn key(
             match panel.key(code, display)? {
                 subscriptions::Effect::Close => state.overlay = Overlay::None,
                 subscriptions::Effect::Changed => {
-                    state.reentered = true;
                     state.refresh();
                 }
                 subscriptions::Effect::Stay => {}
@@ -1064,7 +1065,6 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         overview: overview::Overview::new(),
         home_target: dashboard::Target::Overview,
         header_focus: false,
-        reentered: false,
         palette: None,
         capacity: None,
         status: Value::Null,
@@ -1092,8 +1092,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         opened: Instant::now(),
     };
     let _restore = Restore;
-    let mut display = enter()?;
-    let mut badge = badge::Badge::new(&state.system);
+    let mut display = Display::open(&state.system).map_err(|e| e.to_string())?;
     let full_motion = state.motion == "full";
     state.transition = match state.motion.as_str() {
         "full" => Some(Transition::Startup),
@@ -1105,9 +1104,11 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
     let mut drawn_size = None;
     let mut loading_frame = None;
     let mut dirty = true;
-    loop {
+    while !display.interrupted() {
         dirty |= state.tick(host, &mut display)?;
-        let size = display.size().map_err(|e| e.to_string())?;
+        let size = display.ui.size().map_err(|e| e.to_string())?;
+        let url_input = matches!(&state.overlay, Overlay::Subscriptions(panel) if matches!(panel.mode, subscriptions::Mode::Url { .. }));
+        display.paste(url_input).map_err(|e| e.to_string())?;
         if state.compact != (size.width < 104) {
             state.compact = size.width < 104;
             state.controls_open = false;
@@ -1148,12 +1149,9 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 && (state.opened.elapsed() < Duration::from_millis(520)
                     || matches!(state.outlet, Outlet::Waiting(..))));
         if dirty || animation {
-            let rect = display.size().map_err(|e| e.to_string())?;
+            let rect = display.ui.size().map_err(|e| e.to_string())?;
             let layout = dashboard::Layout::new(rect.width, rect.height);
-            if std::mem::take(&mut state.reentered) {
-                badge.sync([None, None]).map_err(|err| err.to_string())?;
-            }
-            let brand = badge.visible_candidate(
+            let brand = display.badge.visible_candidate(
                 view::fits(rect.width, rect.height)
                     && state.palette.is_none()
                     && !matches!(
@@ -1167,6 +1165,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
             );
             let system = brand && homepage;
             display
+                .ui
                 .draw(|frame| {
                     let slide = match active {
                         Some((Transition::Section(from), p)) => Some((from, p)),
@@ -1191,7 +1190,8 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                     }
                 })
                 .map_err(|e| e.to_string())?;
-            badge
+            display
+                .badge
                 .sync([
                     system.then(|| layout.graphic_badge()),
                     brand.then(|| layout.wordmark()),
@@ -1211,7 +1211,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
             continue;
         }
         let input = event::read().map_err(|e| e.to_string())?;
-        if badge.consume_reply(&input) {
+        if display.badge.consume_reply(&input) {
             dirty = true;
             continue;
         }
@@ -1220,8 +1220,13 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 dirty = true;
                 continue;
             }
+            Event::Paste(text) if view::fits(size.width, size.height) => {
+                if let Overlay::Subscriptions(panel) = &mut state.overlay {
+                    dirty |= panel.paste(&text);
+                }
+            }
             Event::Mouse(click) if view::fits(size.width, size.height) && state.job.is_none() => {
-                let current = display.size().map_err(|e| e.to_string())?;
+                let current = display.ui.size().map_err(|e| e.to_string())?;
                 if !drawn_size.is_some_and(|rect| {
                     rect.width == current.width && rect.height == current.height
                 }) {
@@ -1289,9 +1294,14 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 if pressed.kind != KeyEventKind::Press {
                     continue;
                 }
+                if matches!(state.overlay, Overlay::Subscriptions(_))
+                    && !KeyModifiers::SHIFT.contains(pressed.modifiers)
+                {
+                    continue;
+                }
                 state.transition = None;
                 dirty = true;
-                let size = display.size().map_err(|e| e.to_string())?;
+                let size = display.ui.size().map_err(|e| e.to_string())?;
                 if !view::fits(size.width, size.height) {
                     if pressed.code == KeyCode::Char('q') && state.job.is_none() {
                         break;
