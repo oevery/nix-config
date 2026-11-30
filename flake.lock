@@ -20,10 +20,10 @@
     "brewforge-chinese": {
       "flake": false,
       "locked": {
-        "lastModified": 1795796955,
-        "narHash": "sha256-x9yj64BNnpUQ6rHk9X+wWLaLFM/aHK+CKNjuB+0PbgE=",
+        "lastModified": 1795965708,
+        "narHash": "sha256-eVSN5wSO9qZt5Frl8E29lU9ylMClc0G1uV+cJ0nZC1o=",
         "ref": "refs/heads/main",
-        "rev": "dacc8db6fee0597e44c7f4d4c69b9b4a9c3985c3",
+        "rev": "b3e5822654a5afd86bd5d15cf4cf94258054b170",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Brewforge/homebrew-chinese.git"
@@ -59,10 +59,10 @@
     "homebrew-cask": {
       "flake": false,
       "locked": {
-        "lastModified": 1795882042,
-        "narHash": "sha256-BjkVNwWdhy3JRgY74vTCbaHSXraBL+Uly56caa/Esj0=",
+        "lastModified": 1796001373,
+        "narHash": "sha256-QN0m93mp7gTK+p6Ixhm/uLmyDc3ooBiT53b+5BS9zmI=",
         "ref": "refs/heads/main",
-        "rev": "a161e05f6c114787f59dbc0ca79beaf6a4c7534b",
+        "rev": "0a0ee9a5c779a85272bb4e4dc00a91a07af36c4d",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/homebrew/homebrew-cask.git"
@@ -76,10 +76,10 @@
     "homebrew-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1795881557,
-        "narHash": "sha256-oKu771r32sw/w2CvpZC0vHKzik0I114PuIzXCen29XE=",
+        "lastModified": 1796003974,
+        "narHash": "sha256-J5p0tfu6B8J/NTBOFmUJIrEyTyWTnzUSOtydoRAkMJA=",
         "ref": "refs/heads/main",
-        "rev": "a555ad2764e907ebd9f63b8178eb105f7fab2466",
+        "rev": "58426218d6e36e2a33e49453fba7479e83171928",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/homebrew/homebrew-core.git"
@@ -93,10 +93,10 @@
     "libracoder-kiri": {
       "flake": false,
       "locked": {
-        "lastModified": 1795095058,
-        "narHash": "sha256-Lw03TfT3lnN8z2pdB4zxDfgZBbIbPCGUvWjoRhOl7js=",
+        "lastModified": 1796004274,
+        "narHash": "sha256-Y7egGskVKrRFLBuYY6E1mwGVyjdImvSkZeYTphnZr6c=",
         "ref": "refs/heads/main",
-        "rev": "1c308362f896db140f681dbbb9469759c1ff7c46",
+        "rev": "38b1374d234d2bb01d8eec2317a52b1437f7126a",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/libracoder/homebrew-kiri.git"
@@ -153,10 +153,10 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1795502373,
-        "narHash": "sha256-CiSQ3/bsP5gXG2SQzOgwhqwl9MkBRhQQqJd3YmpaYL4=",
+        "lastModified": 1795963614,
+        "narHash": "sha256-n1a5xx+EsopmJXtW7iCKm/ZdWxndx4FJT8ZFpGbvkXo=",
         "ref": "nixos-26.05",
-        "rev": "5b31ff946309736077f0c4ee23bb85d0a0a1c181",
+        "rev": "9aa1957a97793db1ac0df0b9f6a9d1da286a24f9",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs.git"
@@ -170,10 +170,10 @@
     },
     "nixpkgs-darwin": {
       "locked": {
-        "lastModified": 1795774567,
-        "narHash": "sha256-Ksqf2SPSe8LX53CZAjbdjEsIK1axnzoss3oieeBZ6Hg=",
+        "lastModified": 1795923092,
+        "narHash": "sha256-zdYWShSFZpIp4U9u7wvZxNuRNkpFyy2MN5hmGOZJTs0=",
         "ref": "nixpkgs-26.05-darwin",
-        "rev": "4cc4983f4b2e4722b56b917a207ed6db0266c593",
+        "rev": "0732118be1a711f9188b85151bf9e5e0428b6171",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs.git"
@@ -187,10 +187,10 @@
     },
     "nixpkgs-unstable": {
       "locked": {
-        "lastModified": 1795440876,
-        "narHash": "sha256-GW51Kwk3zVCD7/XRciUxdV0DIG+1RueWLbfdng2Y5Ss=",
+        "lastModified": 1795959198,
+        "narHash": "sha256-HunDlGCH5bjca3BHwRWYAEysLtHazGhqteeKXWH04Pk=",
         "ref": "nixpkgs-unstable",
-        "rev": "332be32d7d0c4a8958a51915e145e99171b16107",
+        "rev": "d9479961b0aad699cf4ab2f6b5b4d8751dabeaea",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs.git"
