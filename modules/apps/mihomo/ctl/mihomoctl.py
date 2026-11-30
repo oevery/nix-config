@@ -284,15 +284,30 @@ def manage(args, service):
                 marker = "*" if row["id"] == data["active_id"] else " "
                 print(f"{marker} {row['id']}\t{row['name']}")
         return
-    if args.action == "add":
+    if getattr(args, "stdin", False):
         url = args.url if args.auth_mode else sys.stdin.readline().rstrip("\r\n")
+    if args.action == "add":
         row = subscriptions.add(data, args.name, url)
         finish_preparation(args)
         subscriptions.save(REGISTRY, data)
         print(f"已添加订阅 #{row['id']} {row['name']}，尚未应用。")
         return
-    if args.action in ("use", "remove"):
+    if args.action in ("use", "remove", "edit"):
         selected = subscriptions.select(data, name=args.name, identifier=args.id)
+        if args.action == "edit":
+            if args.new_name is not None:
+                subscriptions.check_name(data, args.new_name, except_id=selected["id"])
+                selected["name"] = args.new_name
+            if args.stdin:
+                subscriptions.check_url(url)
+                selected["url"] = url
+            finish_preparation(args)
+            subscriptions.save(REGISTRY, data)
+            message = f"已保存订阅 #{selected['id']}。"
+            if args.stdin and selected["id"] == data["active_id"]:
+                message += "执行「更新当前配置」后应用新地址。"
+            print(message)
+            return
         if args.action == "remove":
             if selected["id"] == data["active_id"]:
                 raise ControlError("不能删除当前订阅；请先切换。")
@@ -332,13 +347,17 @@ def main():
     add = subs.add_parser("add", help="添加但不应用订阅")
     add.add_argument("name")
     add.add_argument("--stdin", action="store_true", required=True, help="从标准输入读取 HTTPS 地址")
-    for name, description in (("use", "应用并切换订阅"), ("remove", "删除非当前订阅")):
+    for name, description in (("use", "应用并切换订阅"), ("remove", "删除非当前订阅"),
+                              ("edit", "修改订阅名称或地址，只保存不应用")):
         action = subs.add_parser(name, help=description)
         selector = action.add_mutually_exclusive_group(required=True)
         selector.add_argument("name", nargs="?")
         selector.add_argument("--id", type=int)
         if name == "use":
             action.add_argument("--json", action="store_true")
+        elif name == "edit":
+            action.add_argument("--name", dest="new_name", help="新的订阅名称")
+            action.add_argument("--stdin", action="store_true", help="从标准输入读取新 HTTPS 地址")
     config = commands.add_parser("config", help="管理配置源和更新")
     config_commands = config.add_subparsers(dest="action", required=True, title="配置子命令")
     update = config_commands.add_parser("update", help="从已保存的配置源下载并应用配置")
@@ -350,6 +369,8 @@ def main():
         args = argparse.Namespace(command="boot_autostart", skip=boot_args[0] == "--skip-boot-autostart")
     else:
         args = parser.parse_args()
+        if getattr(args, "action", None) == "edit" and args.new_name is None and not args.stdin:
+            parser.error("编辑订阅需要 --name 或 --stdin。")
 
     service = Backend(SETTINGS)
     if args.command == "status":
@@ -387,7 +408,7 @@ def main():
         )
 
     if getattr(args, "auth_mode", None):
-        if getattr(args, "action", None) == "add":
+        if getattr(args, "stdin", False):
             args.url = sys.stdin.readline().rstrip("\r\n")
         print("HMOPS-AUTHORIZED", flush=True)
         if os.read(sys.stdin.fileno(), 1) != b"G":

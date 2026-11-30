@@ -27,8 +27,12 @@ pub(super) struct Panel {
 pub(super) enum Mode {
     #[default]
     List,
-    Name(String),
+    Name {
+        id: Option<u64>,
+        name: String,
+    },
     Url {
+        id: Option<u64>,
         name: String,
         value: String,
     },
@@ -48,6 +52,11 @@ pub(super) enum Operation {
     Open,
     Refresh,
     Add(String, String),
+    Edit {
+        id: u64,
+        name: Option<String>,
+        url: Option<String>,
+    },
     Use(u64),
     Remove(u64),
     Detail(ActionId),
@@ -58,6 +67,7 @@ impl Operation {
             Self::Open => "读取订阅列表",
             Self::Refresh => "刷新订阅列表",
             Self::Add(..) => "添加订阅",
+            Self::Edit { .. } => "编辑订阅",
             Self::Use(_) => "应用订阅",
             Self::Remove(_) => "移除订阅",
             Self::Detail(action) => action.label(),
@@ -65,12 +75,31 @@ impl Operation {
     }
     pub fn start(&mut self) -> authorization::Task {
         let id;
+        let rename;
+        let mut edit_args;
         let mut input = None;
         let args: &[&str] = match self {
             Self::Open | Self::Refresh => &["subscription", "list", "--json"],
             Self::Add(name, url) => {
                 input = Some(std::mem::take(url));
                 &["subscription", "add", "--stdin", "--", name]
+            }
+            Self::Edit {
+                id: value,
+                name,
+                url,
+            } => {
+                id = value.to_string();
+                edit_args = vec!["subscription", "edit", "--id", &id];
+                if let Some(name) = name {
+                    rename = format!("--name={name}");
+                    edit_args.push(&rename);
+                }
+                input = url.take();
+                if input.is_some() {
+                    edit_args.push("--stdin");
+                }
+                &edit_args
             }
             Self::Use(value) => {
                 id = value.to_string();
@@ -103,6 +132,7 @@ impl Operation {
                 Ok("已发送重载请求，实际加载结果请查看日志".into())
             }
             Self::Add(..) => Ok("已添加订阅，未应用或切换".into()),
+            Self::Edit { .. } => Ok(clean(String::from_utf8_lossy(data).trim())),
             Self::Remove(_) => Ok("已移除订阅".into()),
             _ => Ok("操作完成".into()),
         }
@@ -131,7 +161,7 @@ impl Panel {
         let operation = match (&mut self.mode, code) {
             (Mode::List, KeyCode::Esc) => return Effect::Close,
             (Mode::List, KeyCode::Char('r')) => Operation::Refresh,
-            (Mode::List, KeyCode::Enter | KeyCode::Char('a' | 'd')) if self.stale => {
+            (Mode::List, KeyCode::Enter | KeyCode::Char('a' | 'e' | 'd')) if self.stale => {
                 return Effect::Stay
             }
             (_, KeyCode::Esc) => {
@@ -148,9 +178,17 @@ impl Panel {
                 );
                 return Effect::Stay;
             }
-            (Mode::List, KeyCode::Char('a')) => {
+            (Mode::List, KeyCode::Char('a' | 'e')) => {
+                let (id, name) = if code == KeyCode::Char('e') {
+                    let Some(entry) = self.subscriptions.get(self.focus) else {
+                        return Effect::Stay;
+                    };
+                    (Some(entry.id), entry.name.clone())
+                } else {
+                    (None, String::new())
+                };
                 self.notice.clear();
-                self.mode = Mode::Name(String::new());
+                self.mode = Mode::Name { id, name };
                 return Effect::Stay;
             }
             (Mode::List, KeyCode::Char('d') | KeyCode::Enter) => {
@@ -173,16 +211,19 @@ impl Panel {
                 }
                 return Effect::Stay;
             }
-            (Mode::Name(name), KeyCode::Backspace) => {
+            (Mode::Name { name, .. }, KeyCode::Backspace) => {
                 name.pop();
                 return Effect::Stay;
             }
-            (Mode::Name(name), KeyCode::Char(ch)) if !ch.is_control() && name.len() < 128 => {
+            (Mode::Name { name, .. }, KeyCode::Char(ch))
+                if !ch.is_control() && name.len() < 128 =>
+            {
                 name.push(ch);
                 return Effect::Stay;
             }
-            (Mode::Name(name), KeyCode::Enter) if !name.trim().is_empty() => {
+            (Mode::Name { id, name }, KeyCode::Enter) if !name.trim().is_empty() => {
                 self.mode = Mode::Url {
+                    id: *id,
                     name: name.trim().to_owned(),
                     value: String::new(),
                 };
@@ -198,17 +239,36 @@ impl Panel {
                 self.notice.clear();
                 return Effect::Stay;
             }
-            (Mode::Url { name, value }, KeyCode::Enter) => {
-                if !value
-                    .get(..8)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
-                    || value.len() == 8
-                    || value.chars().any(char::is_whitespace)
+            (Mode::Url { id, name, value }, KeyCode::Enter) => {
+                let keep_url = id.is_some() && value.is_empty();
+                if !keep_url
+                    && (!value
+                        .get(..8)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+                        || value.len() == 8
+                        || value.chars().any(char::is_whitespace))
                 {
                     self.notice = "请输入完整的单行 HTTPS 地址。".into();
                     return Effect::Stay;
                 }
-                Operation::Add(std::mem::take(name), std::mem::take(value))
+                if let Some(id) = *id {
+                    let rename = self
+                        .subscriptions
+                        .iter()
+                        .any(|row| row.id == id && row.name != *name);
+                    if !rename && keep_url {
+                        self.notice = "订阅没有改动。".into();
+                        self.mode = Mode::List;
+                        return Effect::Stay;
+                    }
+                    Operation::Edit {
+                        id,
+                        name: rename.then(|| std::mem::take(name)),
+                        url: (!keep_url).then(|| std::mem::take(value)),
+                    }
+                } else {
+                    Operation::Add(std::mem::take(name), std::mem::take(value))
+                }
             }
             (Mode::Confirm { remove, id, .. }, KeyCode::Char('y')) => {
                 if *remove {

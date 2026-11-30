@@ -21,7 +21,7 @@ if test "$1" = --hmops-auth; then
         IFS= read -r reply < /dev/tty && test "$reply" = 'fixture-pass' || exit 1
         rm "$HOME/require-auth"
     fi
-    if test "$1 $2" = 'subscription add'; then IFS= read -r url || exit 2; fi
+    case " $* " in *' --stdin '*) IFS= read -r url || exit 2;; esac
     while test -e "$HOME/hold-auth"; do sleep .03; done
     echo HMOPS-AUTHORIZED
     test "$(dd bs=1 count=1 2>/dev/null)" = G || exit 130
@@ -37,6 +37,12 @@ case "$*" in
   'subscription add --stdin -- sample')
     test "$url" = 'https://example.invalid/fixture-only' || exit 2
     touch "$HOME/added";;
+  'subscription edit --id 43 --name=source2')
+    echo '{"active_id":43,"subscriptions":[{"id":43,"name":"source2"}]}' > "$HOME/subscriptions"
+    echo '已保存订阅 #43。';;
+  'subscription edit --id 43 --stdin')
+    test "$url" = 'https://example.invalid/rotated' || exit 2
+    echo '已保存订阅 #43。执行「更新当前配置」后应用新地址。';;
   'subscription remove --id 43')
     echo 'mihomoctl: 未找到指定订阅' >&2; exit 1;;
   'subscription use --id 43 --json')
@@ -532,6 +538,41 @@ exit 7
                 hold.unlink()
                 self.see("已添加订阅，未应用或切换", "[r] 刷新")
                 self.assertTrue((self.root / "added").exists())
+
+    def test_edit_current_subscription_name_and_masked_url(self):
+        (self.root / "subscriptions").write_text('{"active_id":43,"subscriptions":[{"id":43,"name":"source"}]}')
+        self.start(80, 24)
+        self.services()
+        self.click("管理订阅")
+        self.click("[ 管理订阅 ]")
+        self.click("[e] 编辑")
+        self.see("订阅名称  source")
+        self.keys("2", "Enter")
+        self.see("留空保留原地址")
+        self.click("[↵] 保存")
+        self.see("当前  source2", "已保存订阅 #43")
+        self.keys("e", "Enter")
+        self.see("编辑订阅  source2")
+        self.tmux("set-buffer", "https://example.invalid/rotated")
+        self.tmux("paste-buffer", "-p", "-t", "fixture")
+        self.assertNotIn("rotated", self.see("••••"))
+        self.keys("Enter")
+        self.see("执行「更新当前配置」后应用新地址", "当前  source2")
+        self.assertFalse((self.root / "applied").exists())
+
+    def test_long_subscription_name_shows_edited_suffix_before_saving(self):
+        name = "同名订阅" * 10 + "乙"
+        (self.root / "subscriptions").write_text(json.dumps({"subscriptions": [{"id": 43, "name": name}]}))
+        self.start(80, 24)
+        self.services()
+        self.click("管理订阅")
+        self.click("[ 管理订阅 ]")
+        self.click("[e] 编辑")
+        self.see("订阅名称", "订阅乙▏")
+        self.keys("BSpace", "x")
+        self.see("订阅x▏")
+        self.keys("Enter")
+        self.see("编辑订阅", "订阅x", "留空保留原地址")
 
     def test_failed_subscription_change_can_refresh_in_place(self):
         data = self.root / "subscriptions"

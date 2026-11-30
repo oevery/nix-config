@@ -10,7 +10,7 @@ from errors import ControlError
 from paths import require_root_owned
 
 
-def check_url(url):
+def check_url(url, *, allow_legacy_port=False):
     try:
         parsed = urlsplit(url)
         valid = parsed.scheme == "https" and parsed.hostname and parsed.username is None
@@ -18,6 +18,13 @@ def check_url(url):
         valid = False
     if not valid or any(char in '"\\' or char.isspace() or not char.isprintable() for char in url):
         raise ControlError("请输入有效的 HTTPS 地址，不要包含用户名、密码或空白字符。")
+    if not allow_legacy_port:
+        try:
+            valid_port = parsed.port != 0 and not parsed.netloc.endswith(":")
+        except ValueError:
+            valid_port = False
+        if not valid_port:
+            raise ControlError("HTTPS 地址中指定的端口必须是 1 到 65535 的整数。")
 
 
 def empty():
@@ -42,7 +49,7 @@ def load(path):
         ):
             raise ValueError()
         for row in rows:
-            check_url(row["url"])
+            check_url(row["url"], allow_legacy_port=True)
         return data
     except (ValueError, KeyError, TypeError, AttributeError, UnicodeError, ControlError):
         raise ControlError("订阅表无效，未覆盖现有记录。") from None
@@ -64,12 +71,16 @@ def save(path, data):
         os.replace(candidate, path)
 
 
-def add(data, name, url):
+def check_name(data, name, *, except_id=None):
     if not name.strip() or name.strip() != name or not name.isprintable():
         raise ControlError("订阅名称不能为空、含控制字符或首尾空白。")
-    if any(row["name"] == name for row in data["subscriptions"]):
+    if any(row["name"] == name and row["id"] != except_id for row in data["subscriptions"]):
         raise ControlError("订阅名称已存在。")
-    check_url(url)
+
+
+def add(data, name, url, *, allow_legacy_port=False):
+    check_name(data, name)
+    check_url(url, allow_legacy_port=allow_legacy_port)
     row = {"id": data["next_id"], "name": name, "url": url}
     data["subscriptions"].append(row)
     data["next_id"] += 1
@@ -92,6 +103,6 @@ def migrate(path, legacy):
         if not any(row["url"] == url and row["id"] == data["active_id"] for row in data["subscriptions"]):
             raise ControlError("旧配置源与已有订阅表冲突；已保留两者，请管理员核对。")
     else:
-        data["active_id"] = add(data, "default", url)["id"]
+        data["active_id"] = add(data, "default", url, allow_legacy_port=True)["id"]
         save(path, data)
     legacy.unlink()

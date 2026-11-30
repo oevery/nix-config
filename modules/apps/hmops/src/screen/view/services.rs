@@ -238,7 +238,7 @@ pub(super) fn overview(
         let (name, note) = match action {
             Logs(_) => ("查看日志", "最近记录与后续输出"),
             UpdateSource => ("更新当前配置", "刷新当前订阅并应用"),
-            Subscriptions => ("管理订阅", "添加、切换或移除订阅"),
+            Subscriptions => ("管理订阅", "添加、编辑、切换或移除订阅"),
             Control(_, Verb::Reload) => ("重载配置", "通知内核重读配置"),
             ServiceControls => (
                 "服务控制",
@@ -294,6 +294,19 @@ pub(super) fn overview(
     }
 }
 
+fn subscription_name_row(frame: &mut Frame, area: Rect, label: &'static str, name: Line<'_>) {
+    let label = Line::raw(label);
+    let (caption, field) = columns(area, label.width() as u16 + 2);
+    frame.render_widget(label, caption);
+    if name.width() > usize::from(field.width) {
+        let (marker, tail) = columns(field, 1);
+        frame.render_widget(Line::raw("…"), marker);
+        frame.render_widget(name.right_aligned(), tail);
+    } else {
+        frame.render_widget(name, field);
+    }
+}
+
 pub(super) fn subscriptions_popup(
     frame: &mut Frame,
     hits: &mut Hits,
@@ -321,6 +334,7 @@ pub(super) fn subscriptions_popup(
                         match task.map(|(op, _)| op) {
                             Some(Operation::Use(id)) if *id == entry.id => " · 应用中",
                             Some(Operation::Remove(id)) if *id == entry.id => " · 移除中",
+                            Some(Operation::Edit { id, .. }) if *id == entry.id => " · 保存中",
                             _ => "",
                         }
                     )
@@ -349,6 +363,7 @@ pub(super) fn subscriptions_popup(
                         Hint("↑↓ 选择"),
                         Key(Enter, "应用"),
                         Key(Char('a'), "添加"),
+                        Key(Char('e'), "编辑"),
                         Key(Char('d'), "移除"),
                         Key(Char('r'), "刷新"),
                         Key(Esc, "返回"),
@@ -356,15 +371,25 @@ pub(super) fn subscriptions_popup(
                 },
             )
         }
-        Mode::Name(name) => {
-            row(frame, inner, 0, format!("订阅名称  {name}▏"));
+        Mode::Name { id, name } => {
+            subscription_name_row(frame, inner, "订阅名称", Line::raw(format!("{name}▏")));
             (
-                "下一步输入隐藏的 HTTPS 地址；添加只登记，不下载或切换。".into(),
+                if id.is_some() {
+                    "可修改名称或直接继续。下一步可更换地址。"
+                } else {
+                    "下一步输入隐藏的 HTTPS 地址；添加只登记，不下载或切换。"
+                }
+                .into(),
                 vec![Key(Enter, "继续"), Key(Esc, "取消")],
             )
         }
-        Mode::Url { name, value } => {
-            row(frame, inner, 0, format!("添加订阅  {name}"));
+        Mode::Url { id, name, value } => {
+            let label = if id.is_some() {
+                "编辑订阅"
+            } else {
+                "添加订阅"
+            };
+            subscription_name_row(frame, inner, label, Line::raw(name.as_str()));
             row(
                 frame,
                 inner,
@@ -375,12 +400,17 @@ pub(super) fn subscriptions_popup(
                 ),
             );
             (
-                if panel.notice.is_empty() {
-                    "可粘贴完整链接。添加后保留当前订阅。".into()
-                } else {
+                if !panel.notice.is_empty() {
                     panel.notice.clone()
+                } else if id.is_some() {
+                    "留空保留原地址。保存后不会下载或应用配置。".into()
+                } else {
+                    "可粘贴完整链接。添加后保留当前订阅。".into()
                 },
-                vec![Key(Enter, "添加"), Key(Esc, "取消")],
+                vec![
+                    Key(Enter, if id.is_some() { "保存" } else { "添加" }),
+                    Key(Esc, "取消"),
+                ],
             )
         }
         Mode::Confirm {

@@ -162,6 +162,54 @@ class ControllerTest(unittest.TestCase):
         self.run_cli("config", "update")
         self.assertEqual(self.config.read_text(), "mode: direct\n" + second)
 
+    def test_edit_keeps_identity_and_defers_download(self):
+        old = "https://example.invalid/old"
+        new = "https://example.invalid/rotated"
+        self.responses[old] = "rules: ['MATCH,DIRECT']\n"
+        self.responses[new] = "rules: ['MATCH,REJECT']\n"
+        self.run_cli("subscription", "add", "daily", "--stdin", stdin=old)
+        self.run_cli("subscription", "use", "daily")
+        self.run_cli("subscription", "add", "spare", "--stdin", stdin=old)
+        self.pid = 30
+        self.calls.clear()
+        self.run_cli("subscription", "edit", "spare", "--name", "backup")
+        receipt = self.run_cli("subscription", "edit", "--id", "1", "--stdin", stdin=new)
+        self.assertIn("更新当前配置", receipt)
+        self.assertNotIn(new, receipt)
+        self.assertEqual(json.loads(self.registry.read_bytes()), {
+            "next_id": 3, "active_id": 1, "subscriptions": [
+                {"id": 1, "name": "daily", "url": new}, {"id": 2, "name": "backup", "url": old}]})
+        self.assertEqual(self.config.read_text(), self.responses[old])
+        self.assertFalse(any(call[0] == "curl" for call in self.calls))
+        self.assertEqual(self.restarts, [])
+        self.run_cli("config", "update")
+        self.assertEqual(self.restarts, [self.responses[new].encode()])
+
+    def test_invalid_edits_preserve_both_fields(self):
+        for name in ("one", "two"):
+            self.run_cli("subscription", "add", name, "--stdin", stdin=f"https://example.invalid/{name}")
+        before = self.registry.read_bytes()
+        for name, url in (("two", "https://example.invalid/new"), ("new", "invalid"), ("new", "")):
+            with self.subTest(name=name, url=url), self.assertRaises(ControlError):
+                self.run_cli("subscription", "edit", "--id", "1", "--name", name, "--stdin", stdin=url)
+            self.assertEqual(self.registry.read_bytes(), before)
+
+    def test_port_validation_allows_repair_of_legacy_source(self):
+        (self.root / "config-source").write_text("https://example.invalid:bad/old")
+        listing = json.loads(self.run_cli("subscription", "list", "--json"))
+        self.assertEqual(listing, {"active_id": 1, "subscriptions": [{"id": 1, "name": "default"}]})
+        before = self.registry.read_bytes()
+        for port in ("4433x", "65536", "0", ""):
+            for command in (("add", "new"), ("edit", "--id", "1", "--name", "renamed")):
+                with self.subTest(port=port, command=command), self.assertRaisesRegex(ControlError, "端口"):
+                    self.run_cli("subscription", *command, "--stdin", stdin=f"https://example.invalid:{port}/new")
+                self.assertEqual(self.registry.read_bytes(), before)
+        url = "https://[::1]:65535/repaired"
+        self.run_cli("subscription", "edit", "--id", "1", "--stdin", stdin=url)
+        self.assertEqual(json.loads(self.registry.read_bytes())["subscriptions"],
+                         [{"id": 1, "name": "default", "url": url}])
+        self.assertFalse(any(call[0] == "curl" for call in self.calls))
+
     def test_failed_switch_preserves_active_and_runtime_config(self):
         for name in ("old", "new"):
             self.run_cli("subscription", "add", name, "--stdin", stdin=f"https://example.invalid/{name}")

@@ -10,6 +10,8 @@
 
 `mihomoctl config update` 刷新当前订阅。名称唯一；裸参数始终按名称解释，包括纯数字名称。`subscription remove 日常` 或 `subscription remove --id 1` 只允许删除非当前项；ID 递增，删除后不复用。`subscription list`、`subscription use` 和 `config update` 支持 `--json`，不输出订阅地址。
 
+`mihomoctl subscription edit --id 1 --name 新名称` 原地改名。要更换地址，将凭据管理器的输出通过管道交给 `mihomoctl subscription edit --id 1 --stdin`；也可同时传 `--name` 改名。编辑保留 ID 和当前选择，只保存订阅记录。当前订阅的新地址在下次 `mihomoctl config update` 时使用，备用订阅的新地址在下次应用该项时使用。
+
 `subscriptions.json` 归 root、权限 `0600`，含 `next_id`、`active_id` 和 `{id,name,url}` 列表。首次运行 `subscription` 子命令或 `config update` 时，旧 `config-source` 会导入为当前订阅 `default`，成功后才删除旧文件；迁移本身不下载、不重启、不改现用配置。两份记录冲突时会保留两者并报错。查看状态、启停服务和开机自启均不依赖订阅迁移。macOS 激活时仅将遗留的订阅地址文件收紧到 `0600`，不读取地址。
 
 ## 服务与日志
