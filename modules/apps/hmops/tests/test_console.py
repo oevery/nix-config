@@ -86,6 +86,25 @@ class ConsoleTest(unittest.TestCase):
         self.see(expected)
         self.keys("Escape")
 
+    def test_return_to_selected_service_from_detail(self):
+        self.set_modules(["mihomo", "multica"])
+        self.start(104, 24)
+        self.keys("Right", "Right", "Enter", "Down")
+        self.see("➤ Multica")
+        self.keys("Enter")
+        self.see("Multica / 服务管理")
+        self.keys("Escape")
+        self.see("➤ Multica")
+
+        for module, title in (("Multica", "Multica / 服务管理"), ("Mihomo", "服务 / Mihomo")):
+            with self.subTest(search=module):
+                self.keys("/", f"管理 {module}")
+                self.see(f"{module} · 管理 {module}")
+                self.keys("Enter")
+                self.see(title)
+                self.keys("Escape")
+                self.see("➤ Multica")
+
     def test_controls_in_detail_and_search(self):
         self.start(104, 24)
         self.search("停止服务", "没有匹配的本机操作")

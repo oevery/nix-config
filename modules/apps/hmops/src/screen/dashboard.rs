@@ -9,7 +9,7 @@ use ratatui::{
 
 mod arrival;
 mod resources;
-pub(super) use arrival::reveal;
+pub(super) use arrival::arrival;
 pub(super) use resources::usage_bar;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -78,9 +78,6 @@ impl Layout {
     }
     pub fn wordmark(&self) -> Rect {
         Rect::new(self.area.x, u16::from(self.wide), 8, 1)
-    }
-    pub fn badge_ready(&self, progress: f64) -> bool {
-        arrival::badge_ready(self, progress)
     }
     pub fn new(width: u16, height: u16) -> Self {
         let wide = width >= 104;
@@ -196,7 +193,12 @@ fn symbol(system: &str, height: u16) -> &'static [&'static str] {
         ]
     }
 }
-pub(super) fn header(frame: &mut Frame, state: &State, graphic: bool) {
+pub(super) fn header(
+    frame: &mut Frame,
+    state: &State,
+    graphic: bool,
+    slide: Option<(Target, f64)>,
+) {
     let size = frame.area();
     let layout = Layout::new(size.width, size.height);
     let current = state.route.section();
@@ -239,7 +241,20 @@ pub(super) fn header(frame: &mut Frame, state: &State, graphic: bool) {
         );
     }
     let nav = layout.target(current);
-    line(frame, nav.x + 1, nav.y + 1, 4, Line::styled("━━━━", ink()));
+    let (x, width) = slide.map_or((nav.x, 4), |(previous, progress)| {
+        let from = f64::from(layout.target(previous).x);
+        let travel = f64::from(nav.x) - from;
+        let front = (from + travel * (1. - (1. - progress).powi(2))).round() as u16;
+        let tail = (from + travel * progress.powi(2)).round() as u16;
+        (front.min(tail), 4 + front.abs_diff(tail))
+    });
+    line(
+        frame,
+        x + 1,
+        nav.y + 1,
+        width,
+        Line::styled("━".repeat(width.into()), ink()),
+    );
 }
 
 pub(super) fn draw(frame: &mut Frame, state: &State, graphic: bool) {

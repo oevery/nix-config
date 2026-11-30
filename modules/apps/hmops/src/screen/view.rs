@@ -45,6 +45,21 @@ fn item(frame: &mut Frame, area: Rect, line: u16, label: &str, active: bool) {
         ),
     );
 }
+fn list_item(frame: &mut Frame, area: Rect, index: usize, label: &str, state: &State) {
+    let selected = state.content_focused() && state.focus == index;
+    let line = index as u16;
+    item(frame, area, line, label, selected);
+    if selected
+        && line < area.height
+        && matches!(state.transition, Some((Transition::ReturnRow, _)))
+    {
+        let width = usize::from(area.width).min(Line::raw(label).width() + 2) as u16;
+        frame.buffer_mut().set_style(
+            Rect::new(area.x, area.y + line, width, 1),
+            accent().add_modifier(Modifier::REVERSED),
+        );
+    }
+}
 fn menu(frame: &mut Frame, area: Rect, labels: &[String], focus: usize, focused: bool) {
     let start = focus.saturating_sub(usize::from(area.height).saturating_sub(1));
     for (idx, label) in labels
@@ -97,7 +112,7 @@ fn described_items(
     for (index, (name, note)) in entries.iter().enumerate() {
         let selected = state.focus == index;
         let active = state.content_focused() && selected;
-        item(frame, area, index as u16, name, active);
+        list_item(frame, area, index, name, state);
         let style = if active {
             theme::brand()
         } else {
@@ -350,6 +365,7 @@ pub(super) fn draw(
     state: &State,
     graphic: bool,
     system_graphic: bool,
+    slide: Option<(dashboard::Target, f64)>,
 ) {
     let bounds = frame.area();
     if !fits(bounds.width, bounds.height) {
@@ -361,7 +377,7 @@ pub(super) fn draw(
         }
         return;
     }
-    dashboard::header(frame, state, graphic);
+    dashboard::header(frame, state, graphic, slide);
     if state.is_home() {
         dashboard::draw(frame, state, system_graphic);
     } else {

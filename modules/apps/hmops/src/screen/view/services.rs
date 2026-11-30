@@ -48,7 +48,7 @@ pub(super) fn list(frame: &mut Frame, area: Rect, items: &[ActionId], state: &St
             }
         });
         let line = index as u16;
-        item(frame, names, line, module.name(), active);
+        list_item(frame, names, index, module.name(), state);
         row(frame, states, line, Line::styled(status, style));
         row(frame, details, line, Line::styled(description, style));
     }

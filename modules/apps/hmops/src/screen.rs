@@ -77,6 +77,9 @@ enum Route {
     Plan(Mode),
 }
 impl Route {
+    fn is_list(self) -> bool {
+        matches!(self, Self::Maintenance | Self::Services | Self::Logs)
+    }
     fn section(self) -> dashboard::Target {
         use dashboard::Target;
         match self {
@@ -124,6 +127,8 @@ struct State {
     route: Route,
     focus: usize,
     home_focus: usize,
+    list_origin: Option<ActionId>,
+    transition: Option<(Transition, Instant)>,
     overlay: Overlay,
     machine: String,
     system: String,
@@ -132,7 +137,6 @@ struct State {
     header_focus: bool,
     reentered: bool,
     palette: Option<(String, usize)>,
-    boot: Option<Instant>,
     capacity: Option<(u64, u8)>,
     status: Value,
     query: Option<Receiver<Reply<Value>>>,
@@ -160,15 +164,6 @@ impl State {
             .identity
             .as_ref()
             .is_some_and(|info| info.changes.is_some())
-    }
-    fn boot_progress(&self) -> Option<f64> {
-        let duration = match self.motion.as_str() {
-            "full" => 0.6,
-            "reduced" => 0.16,
-            _ => return None,
-        };
-        let progress = self.boot?.elapsed().as_secs_f64() / duration;
-        (progress < 1.).then_some(progress)
     }
     fn nav_enabled(&self) -> bool {
         self.job.is_none()
@@ -228,6 +223,9 @@ impl State {
                         previous.connect();
                     }
                 }
+            }
+            if self.route.is_list() && self.content_focused() {
+                self.animate(Transition::ReturnRow);
             }
         }
     }
@@ -344,6 +342,12 @@ impl State {
         }));
     }
     fn go(&mut self, next: Route) {
+        if next.is_list() || self.route.section() != next.section() {
+            self.list_origin = None;
+        }
+        if self.route.section() != next.section() {
+            self.animate(Transition::Section(self.route.section()));
+        }
         if self.route == Route::Home {
             self.home_focus = self.focus;
         }
@@ -374,6 +378,15 @@ impl State {
         };
         self.note.clear();
         self.opened = Instant::now();
+    }
+    fn open_detail(&mut self, next: Route, host: &Host) {
+        if self.route.is_list() && self.route.section() == next.section() {
+            self.list_origin = self.items(host).get(self.focus).copied();
+        }
+        self.go(next);
+    }
+    fn animate(&mut self, effect: Transition) {
+        self.transition = (self.motion == "full").then(|| (effect, Instant::now()));
     }
     fn foreground(
         &mut self,
@@ -407,7 +420,7 @@ impl State {
             return Ok(());
         }
         match action {
-            Open(module) => self.go(Route::Module(module, Tab::Overview)),
+            Open(module) => self.open_detail(Route::Module(module, Tab::Overview), host),
             Subscriptions => {
                 match subscriptions::terminal(display, subscriptions::Panel::load)? {
                     Ok(panel) => self.overlay = Overlay::Subscriptions(panel),
@@ -417,7 +430,7 @@ impl State {
                 self.refresh();
             }
             ServiceControls => self.controls_open = !self.controls_open,
-            Plan(mode) => self.go(Route::Plan(mode)),
+            Plan(mode) => self.open_detail(Route::Plan(mode), host),
             Apply(mode) => {
                 self.report.clear();
                 self.report_mode = Some(mode);
@@ -470,15 +483,15 @@ impl State {
             }
             Refresh => {
                 if self.route.module() != Some(Module::Mihomo) {
-                    self.go(Route::Module(Module::Mihomo, Tab::Overview));
+                    self.open_detail(Route::Module(Module::Mihomo, Tab::Overview), host);
                 } else {
                     self.refresh();
                 }
             }
-            Diagnose => self.go(Route::Module(Module::Mihomo, Tab::Diagnostics)),
+            Diagnose => self.open_detail(Route::Module(Module::Mihomo, Tab::Diagnostics), host),
             Probe => {
                 if self.route != Route::Module(Module::Mihomo, Tab::Diagnostics) {
-                    self.go(Route::Module(Module::Mihomo, Tab::Diagnostics));
+                    self.open_detail(Route::Module(Module::Mihomo, Tab::Diagnostics), host);
                 }
                 if !matches!(self.outlet, Outlet::Waiting(..)) {
                     if self.interface.is_empty() {
@@ -726,13 +739,14 @@ fn key(state: &mut State, host: &Host, display: &mut Display, code: KeyCode) -> 
                     state.overlay = Overlay::None;
                     match action.section() {
                         dashboard::Target::Maintenance
-                            if state.route.section() != action.section() =>
+                            if state.route.section() != action.section()
+                                && !matches!(action, Plan(_)) =>
                         {
                             state.go(Route::Maintenance)
                         }
                         dashboard::Target::Services if state.route.module() != action.module() => {
                             if let Some(module) = action.module() {
-                                state.go(Route::Module(module, Tab::Overview));
+                                state.open_detail(Route::Module(module, Tab::Overview), host);
                             }
                         }
                         _ => {}
@@ -903,14 +917,27 @@ fn key(state: &mut State, host: &Host, display: &mut Display, code: KeyCode) -> 
             state.home_target = state.route.section();
         }
         KeyCode::Esc if state.route == Route::Home => return Ok(false),
-        KeyCode::Esc => state.go(match state.route {
-            Route::Plan(_) => Route::Maintenance,
-            Route::Module(Module::Mihomo, Tab::Diagnostics) => {
-                Route::Module(Module::Mihomo, Tab::Overview)
+        KeyCode::Esc => {
+            let parent = match state.route {
+                Route::Plan(_) => Route::Maintenance,
+                Route::Module(Module::Mihomo, Tab::Diagnostics) => {
+                    Route::Module(Module::Mihomo, Tab::Overview)
+                }
+                Route::Module(..) => Route::Services,
+                _ => Route::Home,
+            };
+            let origin = parent.is_list().then(|| state.list_origin.take()).flatten();
+            state.go(parent);
+            if let Some(index) = origin.and_then(|origin| {
+                state
+                    .items(host)
+                    .iter()
+                    .position(|action| *action == origin)
+            }) {
+                state.focus = index;
+                state.animate(Transition::ReturnRow);
             }
-            Route::Module(..) => Route::Services,
-            _ => Route::Home,
-        }),
+        }
         KeyCode::Char('/') => state.activate_nav(dashboard::Target::Search),
         KeyCode::Char('?') => state.overlay = Overlay::Help,
         KeyCode::Char('r') if state.route == Route::Module(Module::Mihomo, Tab::Overview) => {
@@ -953,6 +980,25 @@ fn key(state: &mut State, host: &Host, display: &mut Display, code: KeyCode) -> 
     Ok(true)
 }
 
+#[derive(Clone, Copy)]
+enum Transition {
+    Startup,
+    ReducedStartup,
+    Section(dashboard::Target),
+    ReturnRow,
+}
+impl Transition {
+    fn progress(self, start: Instant) -> f64 {
+        let seconds = match self {
+            Self::Startup => 0.90,
+            Self::ReducedStartup => 0.16,
+            Self::Section(_) => 0.20,
+            Self::ReturnRow => 0.24,
+        };
+        start.elapsed().as_secs_f64() / seconds
+    }
+}
+
 pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("TUI 需要交互终端，请用 status --json".into());
@@ -978,6 +1024,8 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         route: Route::Home,
         focus: 0,
         home_focus: 0,
+        list_origin: None,
+        transition: None,
         overlay: Overlay::None,
         machine: sysinfo::System::host_name()
             .map(|name| clean(&name))
@@ -988,7 +1036,6 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         header_focus: false,
         reentered: false,
         palette: None,
-        boot: None,
         capacity: None,
         status: Value::Null,
         query: None,
@@ -1015,8 +1062,14 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
     };
     let _restore = Restore;
     let mut display = enter()?;
-    let mut first_frame = true;
     let mut badge = badge::Badge::new(&state.system);
+    let full_motion = state.motion == "full";
+    state.transition = match state.motion.as_str() {
+        "full" => Some(Transition::Startup),
+        "reduced" => Some(Transition::ReducedStartup),
+        _ => None,
+    }
+    .map(|effect| (effect, Instant::now()));
     let mut dirty = true;
     loop {
         dirty |= state.tick(host, &mut display)?;
@@ -1036,22 +1089,24 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 state.home_target = dashboard::Target::Search;
             }
         }
-        if first_frame {
-            state.boot = Some(Instant::now());
-            first_frame = false;
+        let active = state
+            .transition
+            .map(|(effect, start)| (effect, effect.progress(start)))
+            .filter(|(_, progress)| {
+                *progress < 1.
+                    && view::fits(size.width, size.height)
+                    && state.palette.is_none()
+                    && matches!(state.overlay, Overlay::None)
+            });
+        if active.is_none() && state.transition.take().is_some() {
+            dirty = true;
         }
-        let progress = state.boot_progress();
-        let boot = progress.is_some();
-        if !boot && state.boot.take().is_some() {
-            dirty = true
-        }
-        let animation = (homepage && boot)
-            || (state.route != Route::Home
-                && state.motion == "full"
+        let animation = active.is_some()
+            || (matches!(state.route, Route::Module(Module::Mihomo, Tab::Diagnostics))
+                && full_motion
                 && matches!(state.overlay, Overlay::None)
                 && (state.opened.elapsed() < Duration::from_millis(520)
-                    || (matches!(state.route, Route::Module(Module::Mihomo, Tab::Diagnostics))
-                        && matches!(state.outlet, Outlet::Waiting(..)))));
+                    || matches!(state.outlet, Outlet::Waiting(..))));
         if dirty || animation {
             let rect = display.size().map_err(|e| e.to_string())?;
             let layout = dashboard::Layout::new(rect.width, rect.height);
@@ -1060,7 +1115,10 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
             }
             let brand = badge.visible_candidate(
                 view::fits(rect.width, rect.height)
-                    && progress.is_none_or(|p| !homepage || layout.badge_ready(p)),
+                    && !matches!(
+                        active,
+                        Some((Transition::Startup | Transition::ReducedStartup, _))
+                    ),
             );
             let system = brand
                 && homepage
@@ -1074,9 +1132,25 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                     .intersects(layout.graphic_badge()));
             display
                 .draw(|frame| {
-                    view::draw(frame, host, &state, brand, system);
-                    if let Some(progress) = progress.filter(|_| homepage) {
-                        dashboard::reveal(frame, progress, state.motion == "reduced");
+                    let slide = match active {
+                        Some((Transition::Section(from), p)) => Some((from, p)),
+                        _ => None,
+                    };
+                    view::draw(frame, host, &state, brand, system, slide);
+                    if view::fits(frame.area().width, frame.area().height) {
+                        match active {
+                            Some((Transition::Startup, p)) => dashboard::arrival(frame, p),
+                            Some((Transition::ReducedStartup, p)) => {
+                                let height = frame.area().height;
+                                let first = (p * f64::from(height)).ceil() as u16;
+                                let width = frame.area().width;
+                                frame.render_widget(
+                                    ratatui::widgets::Clear,
+                                    ratatui::layout::Rect::new(0, first, width, height - first),
+                                );
+                            }
+                            _ => {}
+                        }
                     }
                 })
                 .map_err(|e| e.to_string())?;
@@ -1108,7 +1182,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                     && view::fits(size.width, size.height)
                     && click.kind == MouseEventKind::Down(MouseButton::Left) =>
             {
-                state.boot = None;
+                state.transition = None;
                 dirty = true;
                 if let Some(target) = dashboard::Layout::new(size.width, size.height).hit(
                     click.column,
@@ -1123,7 +1197,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                 if pressed.kind != KeyEventKind::Press {
                     continue;
                 }
-                state.boot = None;
+                state.transition = None;
                 dirty = true;
                 let size = display.size().map_err(|e| e.to_string())?;
                 if !view::fits(size.width, size.height) {
