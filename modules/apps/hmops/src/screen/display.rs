@@ -23,7 +23,7 @@ impl Display {
         execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
         let ui = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         let interrupted = Arc::new(AtomicBool::new(false));
-        // The child receives terminal SIGINT as usual; hmops must survive to restore the UI.
+        // 子进程照常接收终端发出的 SIGINT，hmops 需要继续运行才能恢复界面。
         let handler =
             signal_hook::flag::register(signal_hook::consts::SIGINT, interrupted.clone())?;
         Ok(Self {

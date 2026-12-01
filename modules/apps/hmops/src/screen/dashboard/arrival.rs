@@ -25,7 +25,7 @@ pub(in crate::screen) fn arrival(frame: &mut Frame, progress: f64) {
     let left = (size.width - width) / 2;
     let top = (size.height - MARK.len() as u16) / 2;
     let sweep = progress / 0.55 * f64::from(width + 8) - 4.;
-    // Reveal whole dashboard rows so a wipe never splits a wide glyph.
+    // 按整行显示仪表盘，避免过渡动画截断宽字符。
     let reveal = ((progress - 0.50) / 0.50).clamp(0., 1.);
     let first = (reveal * f64::from(size.height)).round() as u16;
     let buffer = frame.buffer_mut();

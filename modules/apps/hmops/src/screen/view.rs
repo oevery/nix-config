@@ -103,7 +103,7 @@ fn maintenance(frame: &mut Frame, hits: &mut Hits, area: Rect, items: &[ActionId
 }
 fn terminal_output(frame: &mut Frame, output: Rect, pane: &CommandPane, interactive: bool) {
     let screen = pane.screen();
-    // Resize the viewport, keeping the step's terminal grid and history intact.
+    // 只调整可视区域，保留当前步骤的终端网格和滚动历史。
     let (y, x) = screen.cursor_position();
     let top = y.saturating_add(1).saturating_sub(output.height);
     let left = x.saturating_add(1).saturating_sub(output.width);

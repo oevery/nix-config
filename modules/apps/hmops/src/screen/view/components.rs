@@ -222,7 +222,7 @@ impl Dialog {
     }
 }
 
-/// Convert dialog navigation to the existing cancel/execute actions for both keyboard and mouse.
+/// 将确认对话框中的键盘和鼠标选择映射到已有的取消或执行操作。
 pub(in crate::screen) fn confirmation_key(focus: &mut bool, key: KeyCode) -> KeyCode {
     match key {
         KeyCode::Tab | KeyCode::BackTab => {

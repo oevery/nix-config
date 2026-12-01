@@ -902,7 +902,7 @@ impl State {
         if let Overlay::Reader(reader) = &mut self.overlay {
             dirty |= reader.poll();
         }
-        // A nested log reader can still own the pending diff it will return to.
+        // 从差异视图打开日志后，日志视图可能仍持有待完成的差异查询，供返回时使用。
         if self
             .diff_query
             .as_ref()

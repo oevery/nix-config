@@ -94,8 +94,7 @@
 
   programs.vivid = {
     enable = true;
-    # Work around home-manager#8862. Remove this override after the upstream
-    # fix from home-manager#9156 (or an equivalent fix) is released.
+    # 临时规避 home-manager#8862。待上游发布 home-manager#9156 或等效修复后，移除此覆盖。
     enableZshIntegration = false;
     activeTheme = "one-dark";
   };

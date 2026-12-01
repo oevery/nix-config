@@ -1,4 +1,4 @@
-# --- ZSH Autosuggestions configuration ---
+# --- Zsh 自动建议配置 ---
 # 手动重新绑定，避免与 fzf-tab 冲突
 export ZSH_AUTOSUGGEST_MANUAL_REBIND=1
 # 长命令也提供建议，并清除旧 shell 可能继承的长度限制。

@@ -252,7 +252,7 @@ else echo ActiveState=inactive; echo SubState=dead; fi
         self.click("启动服务")
         self.click("[ 启动服务 ]")
         self.see("启动服务 · 已完成")
-        # The outstanding read predates the start. Only the next read sees it.
+        # 当前查询在服务启动前就已发起，下一次查询才能读到运行状态。
         os.write(release, b"dead\nrunning\n")
         self.see("服务状态  运行中", "SubState=running", "➤ 启动服务")
         self.click("查询服务状态")

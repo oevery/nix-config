@@ -178,8 +178,8 @@ class OperationInterrupted(Exception):
 
 
 def watch_interrupt():
-    # sudo owns the controlling tty and may execute with a different uid.
-    # Receive Ctrl+C on the operation's pipe and interrupt blocking work here.
+    # sudo 占用控制终端，执行操作时的 UID 也可能与调用方不同。
+    # 通过操作管道接收 Ctrl+C，再通知主线程中断阻塞操作。
     main_thread = threading.get_ident()
     control = os.dup(sys.stdin.fileno())
     with open(os.devnull, "rb") as empty:
@@ -200,7 +200,7 @@ def watch_interrupt():
 
 
 def finish_preparation(args):
-    # Finish a service change or atomic file replacement and report its real result.
+    # 进入服务变更或原子替换文件的阶段后，忽略中断请求，让操作完成并报告实际结果。
     if getattr(args, "auth_mode", None):
         signal.signal(signal.SIGUSR1, signal.SIG_IGN)
 

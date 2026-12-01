@@ -75,8 +75,8 @@ impl CommandPane {
         cmd.env("TERM", "dumb")
             .stdout(pty.user.try_clone()?)
             .stderr(pty.user);
-        // After stdio redirection, attach /dev/tty to this pane for sudo and git.
-        // Only session and terminal syscalls may run between fork and exec.
+        // 重定向标准流后，将交互窗格设为控制终端，供 sudo 和 git 通过 /dev/tty 访问。
+        // fork 与 exec 之间只执行会话和终端相关的系统调用。
         unsafe {
             cmd.pre_exec(move || {
                 setsid()?;
@@ -105,7 +105,7 @@ impl CommandPane {
     fn exit_status(&mut self) -> io::Result<Option<ExitStatus>> {
         let group = Pid::from_child(&self.child);
         if let Interrupt::Grace(started) = self.interrupt {
-            // Keep the leader's PID reserved until the last signal to its group.
+            // 向进程组发出最后一个信号后才回收组长进程，避免其 PID 被提前复用。
             if started.elapsed() < Duration::from_millis(350) {
                 return Ok(None);
             }
@@ -134,7 +134,7 @@ impl CommandPane {
         }
         let status = self.exit_status()?;
         let mut buf = [0; 8192];
-        // Bound work per frame even when a build writes continuously.
+        // 限制每帧的读取量，避免构建持续输出时界面无法刷新。
         for _ in 0..32 {
             match self.terminal.read(&mut buf) {
                 Ok(0) => {}
@@ -162,8 +162,8 @@ impl CommandPane {
         Ok(None)
     }
 
-    // Preserve the outer terminal's exact key sequences. Apply backpressure to
-    // large pastes without blocking reads from a child that is also writing.
+    // 原样转发外层终端的按键序列。粘贴大量文本时，等上一批写完再读下一批，
+    // 以便同时读取子进程的输出。
     fn input(&mut self) -> io::Result<()> {
         let stdin = io::stdin();
         let fd = if self.pending.is_empty() {
@@ -213,7 +213,7 @@ impl CommandPane {
 
     pub fn transcript(&mut self) -> String {
         let (height, width) = self.screen().size();
-        // Expand the finished viewport so history and final rows form a single snapshot.
+        // 命令结束后扩大可视区域，将滚动历史和最后一屏合并为一份快照。
         self.parser
             .set_size(height.saturating_add(HISTORY as u16), width);
         self.parser.set_scrollback(HISTORY);

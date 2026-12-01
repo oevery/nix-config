@@ -2,8 +2,7 @@ use super::*;
 use std::io::{BufRead, BufReader, Read};
 use std::process::ChildStdin;
 
-// sudo reads passwords from the tty. After the optional input line, stdin
-// carries the go-ahead and subsequent interrupt for this operation.
+// sudo 从终端读取密码。可选的一行输入结束后，stdin 用来通知子进程开始操作，随后也可传递中断请求。
 enum Event {
     Prompt(mpsc::Sender<()>),
     Authorized(ChildStdin),
@@ -109,7 +108,7 @@ impl Task {
         };
         match event {
             Some(Event::Authorized(mut control)) => {
-                // Dropping the pipe before sending G cancels without starting work.
+                // 发送 G 前关闭管道即可取消，此时操作尚未开始。
                 if !self.cancelling {
                     match control.write_all(b"G") {
                         Ok(()) => self.control = Some(control),
@@ -175,7 +174,7 @@ fn attempt(
         {
             return Ok(None);
         }
-        // The controller's own errors are redacted; never surface arbitrary child output.
+        // 只显示控制器已脱敏的错误，避免泄露子进程的其他输出。
         let prefix = format!("{program}: ");
         let reason = errors.lines().find_map(|line| line.strip_prefix(&prefix));
         return Err(reason

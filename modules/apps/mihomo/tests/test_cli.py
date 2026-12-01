@@ -356,7 +356,7 @@ class ControllerTest(unittest.TestCase):
                 control.flush()
                 return flock(lock, operation)
 
-            # Bound the test even if the controller ignores the request.
+            # 若控制器忽略中断请求，超时后释放锁，避免测试一直等待。
             timeout = threading.Timer(3, flock, args=(held, fcntl.LOCK_UN))
             timeout.start()
             try:
