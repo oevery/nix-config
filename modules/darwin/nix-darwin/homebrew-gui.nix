@@ -66,6 +66,7 @@
       # 如遇“已损坏，无法打开”，确认来源可信后运行 unq "/Applications/<App>.app"，详见 docs/quarantine.md。
 
       # 媒体娱乐。
+      "oevery/local/qysg" # 轻悦时光阅读器。
       "neteasemusic" # 网易云音乐。
       "obs" # 直播与录屏。
       "upscayl" # AI 图片放大工具。
