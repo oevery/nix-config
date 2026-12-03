@@ -101,9 +101,29 @@
           value = transform settings;
         }) hostSet;
 
-      darwinTaps = {
+      darwinTaps = pkgs: {
         "homebrew/homebrew-core" = homebrew-core;
-        "homebrew/homebrew-cask" = homebrew-cask;
+        "homebrew/homebrew-cask" =
+          let
+            cask = "Casks/s/serial-studio.rb";
+            oldHash = "2fff443260660905c5628546ff9669b51c48608c8e6cda95b827de7d1026e378";
+            newHash = "1684cb9eab9a04129d272d7aab8453774a35d4eed851dab18c0b2e541fece110";
+            upstream = "${homebrew-cask}/${cask}";
+          in
+          # 上游重新构建了 4.2.3 的 macOS DMG；tap 修正摘要或升级版本后直接使用原始输入。
+          if
+            builtins.pathExists upstream
+            && nixpkgs.lib.hasInfix "  version \"4.2.3\"\n  sha256 \"${oldHash}\"" (builtins.readFile upstream)
+          then
+            pkgs.applyPatches {
+              name = "homebrew-cask-serial-studio-4.2.3";
+              src = homebrew-cask;
+              postPatch = ''
+                substituteInPlace ${cask} --replace-fail '${oldHash}' '${newHash}'
+              '';
+            }
+          else
+            homebrew-cask;
         "brewforge/homebrew-chinese" = brewforge-chinese;
         "libracoder/homebrew-kiri" = libracoder-kiri;
       };
@@ -151,7 +171,7 @@
                 enableRosetta = false;
                 user = settings.username;
                 autoMigrate = true;
-                taps = darwinTaps // {
+                taps = darwinTaps pkgs // {
                   "oevery/homebrew-local" = localHomebrewTap;
                 };
                 # 只读管理 taps，避免 Homebrew 运行时改写 Tap 目录。
