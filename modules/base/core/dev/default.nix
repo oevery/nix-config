@@ -2,9 +2,32 @@
   pkgs,
   host,
   inputs,
+  lib,
   ...
 }:
 
+let
+  unstable = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system};
+  # 2026.12.2 修复了 macOS 上访问 Sigstore 时的 TLS 协商失败。
+  minimumMiseVersion = "2026.12.2";
+  misePackage =
+    if lib.versionAtLeast unstable.mise.version minimumMiseVersion then
+      unstable.mise
+    else
+      unstable.mise.overrideAttrs (
+        final: _: {
+          version = minimumMiseVersion;
+          src = unstable.fetchFromGitHub {
+            owner = "jdx";
+            repo = "mise";
+            tag = "v${final.version}";
+            hash = "sha256-p3X7UW/d4jzUqgce7XdpAU6GCRr/18uujXYFqkkJ+Ng=";
+          };
+          cargoHash = "sha256-2KtJQ5Jwt+zVUZuMcaljDJuKPApiOlTpyftCDRJ7HWE=";
+          doCheck = false;
+        }
+      );
+in
 {
   home.packages = with pkgs; [
     # 跨平台 CLI 统一交给 Nix 管理。
@@ -78,14 +101,16 @@
     enable = true;
     nix-direnv.enable = true;
     enableZshIntegration = true;
-    mise.enable = true;
+    mise = {
+      enable = true;
+      package = misePackage;
+    };
     config.global.warn_timeout = "1m";
   };
 
   programs.mise = {
     enable = true;
-    # 新版包含 GitHub TSA 信任根更新，保留工具来源证明校验。
-    package = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.mise;
+    package = misePackage;
     enableNushellIntegration = true;
     enableZshIntegration = true;
     globalConfig = {
