@@ -20,10 +20,10 @@
     "brewforge-chinese": {
       "flake": false,
       "locked": {
-        "lastModified": 1796280369,
-        "narHash": "sha256-1m8VilCAIWnMir4PRRPiI+UvN0nwGvrbUaHaDFSN35c=",
+        "lastModified": 1796613794,
+        "narHash": "sha256-ceXOPy06uiZTO24glGZrZolkrKo7fPYKoPvpa4jyFuk=",
         "ref": "refs/heads/main",
-        "rev": "f8f561a78e61265ce9608e94eda3f949ee8f513f",
+        "rev": "dc8e5cdf4c0093fa276e99b0ba769c9175dabb86",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Brewforge/homebrew-chinese.git"
@@ -59,10 +59,10 @@
     "homebrew-cask": {
       "flake": false,
       "locked": {
-        "lastModified": 1796343240,
-        "narHash": "sha256-dX/MDWUe/k0tf43xVQCPpE8drpkhXpKxzN5wViNzBMA=",
+        "lastModified": 1796695650,
+        "narHash": "sha256-foCkA4tDGP1RbNLANxN6l2gG5C4hsGxPHEJmzUh4dMs=",
         "ref": "refs/heads/main",
-        "rev": "c63a14bbdd03612590b8f3765681d6d002c05d02",
+        "rev": "e362d673b372dc9a58f899b8684f80317999931e",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/homebrew/homebrew-cask.git"
@@ -76,10 +76,10 @@
     "homebrew-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1796346215,
-        "narHash": "sha256-ha4rV/6gKVkBNzsZMefAD0r2MQ3k0JxiMhRSqRRE+Wk=",
+        "lastModified": 1796703598,
+        "narHash": "sha256-dzt111MxlVrzS/vV5hS3ngh9fTluxo8TDy68LGvbKfw=",
         "ref": "refs/heads/main",
-        "rev": "3ef55f878003d7118b3a85dc39ed00f2fa5d533d",
+        "rev": "4068733794ddf7b0886ff19f565d3600a85e439c",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/homebrew/homebrew-core.git"
@@ -93,10 +93,10 @@
     "libracoder-kiri": {
       "flake": false,
       "locked": {
-        "lastModified": 1796186494,
-        "narHash": "sha256-sYLwbxdOIoDmoA90cAHJonD3c//hfxYzjTXN5QppXxU=",
+        "lastModified": 1796671095,
+        "narHash": "sha256-MX5pju6h+lxSxP/qN1VfAwmI0rML5zLvzS9IvhF+HyQ=",
         "ref": "refs/heads/main",
-        "rev": "52f82f2f75677c4e15a9006d3458a61b64789439",
+        "rev": "a1071347e2317d4883325135dc8b9e48661e88c8",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/libracoder/homebrew-kiri.git"
@@ -153,10 +153,10 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1796214477,
-        "narHash": "sha256-3bA0YD6HvigPzB3zsjIM2Q7KxflxFDV/+CqQG3n7F08=",
+        "lastModified": 1796497007,
+        "narHash": "sha256-OLXAYm7X3o5DT6GcQrD/RzZ5EzR1gPrAja/KVTvVoYI=",
         "ref": "nixos-26.05",
-        "rev": "02c2b5b48355961ddce5bb2b7d5dd1a56449ed65",
+        "rev": "3c1b4aef12b6d7161428c0a4caf721a9ebc69277",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs.git"
@@ -170,10 +170,10 @@
     },
     "nixpkgs-darwin": {
       "locked": {
-        "lastModified": 1796171705,
-        "narHash": "sha256-I9pn9wdXH4dhwQGMhbLLtUeVp1t4Rh1Y9s1PMA6SPaY=",
+        "lastModified": 1796559641,
+        "narHash": "sha256-l2Bb4yDrKxCKSA+1riKxNOzsd3S3M8ev1OjyO5RS5pk=",
         "ref": "nixpkgs-26.05-darwin",
-        "rev": "38ecf12a383071a988ae94e929e06447d74a34e4",
+        "rev": "04967369f959c95053d8a64d7b979bbdcc65e677",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs.git"
@@ -187,10 +187,10 @@
     },
     "nixpkgs-unstable": {
       "locked": {
-        "lastModified": 1796090349,
-        "narHash": "sha256-5srci57zsJ5GoJXaLjCpxTUI/D8FJTt+uDCcC4gMcC0=",
+        "lastModified": 1796307004,
+        "narHash": "sha256-sIqF3AGEo0BfrfsKxVQ5jdtEAwMInffjfJ5QCdL83lw=",
         "ref": "nixpkgs-unstable",
-        "rev": "478c8314389ef60a6286b825d8ab363ab62f73bd",
+        "rev": "9166c1c574e359658c018c4a8a852ded7e553a18",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs.git"
@@ -225,10 +225,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1796303628,
-        "narHash": "sha256-iTiR9jR4eQz71CPCpaVSbSRzKqRfwcEDDriQ+GNHLio=",
+        "lastModified": 1796436265,
+        "narHash": "sha256-FvrkC+tXHYwaAMUzBfKDwbQIvxBHfwhRmUEOt8Tr8gc=",
         "ref": "master",
-        "rev": "d797e27c9d03344ffafabb8552549441517b04df",
+        "rev": "c60841d57ffe90c58b845298e873b63cca15afdd",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Mic92/sops-nix.git"
