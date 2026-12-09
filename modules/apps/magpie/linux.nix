@@ -29,8 +29,8 @@ in
     Service = {
       Environment = [
         "PATH=${config.home.profileDirectory}/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
-        "MAGPIE_ADDR=127.0.0.1:63425"
-        "MAGPIE_WEB_ADDR=127.0.0.1:63430"
+        "MAGPIE_ADDR=127.0.0.1:3425"
+        "MAGPIE_WEB_ADDR=127.0.0.1:3430"
       ];
       EnvironmentFile = envFile;
       ExecCondition = "${hasWebKey}";

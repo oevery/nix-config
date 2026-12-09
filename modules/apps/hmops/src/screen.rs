@@ -579,14 +579,7 @@ impl State {
         }
         if matches!(
             action,
-            Control(..)
-                | Status(_)
-                | Engine
-                | Health
-                | Entry
-                | UpdateSource
-                | Subscriptions
-                | Refresh
+            Control(..) | Status(_) | Engine | Health | UpdateSource | Subscriptions | Refresh
         ) {
             if let Some(module) = action.module() {
                 let route = Route::Module(module, Tab::Overview);
@@ -733,7 +726,6 @@ impl State {
                 service.show_details = true;
                 service.refresh(module);
             }
-            Entry => self.note = "默认网关：127.0.0.1:63430；自定义监听以本机服务配置为准。".into(),
         }
         Ok(())
     }

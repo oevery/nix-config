@@ -33,7 +33,7 @@ pub(super) fn list(
         let description = match module {
             Module::Mihomo => "代理服务、配置订阅与日志",
             Module::Multica => "本机任务执行器与日志",
-            Module::Magpie => "网关状态、健康检查与管理入口",
+            Module::Magpie => "服务状态、网关健康与日志",
         };
         let status = module_state(module, state);
         let status = match state.services.get(&module) {

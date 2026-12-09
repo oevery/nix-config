@@ -52,7 +52,6 @@ pub(super) enum ActionId {
     Probe,
     Status(Module),
     Health,
-    Entry,
     Engine,
     UpdateReport,
     ServiceControls,
@@ -99,7 +98,6 @@ impl ActionId {
             Probe => "验证指定接口",
             Status(_) => "查询服务状态",
             Health => "检查网关健康",
-            Entry => "查看管理页入口",
             Engine => "检查执行环境",
             UpdateReport => "查看本次执行记录",
             ServiceControls => "服务控制",
@@ -111,7 +109,7 @@ impl ActionId {
             Refresh | Subscriptions | UpdateSource | Diagnose | Probe | ServiceControls => {
                 Some(Module::Mihomo)
             }
-            Health | Entry => Some(Module::Magpie),
+            Health => Some(Module::Magpie),
             Engine => Some(Module::Multica),
             _ => None,
         }
@@ -145,7 +143,7 @@ pub(super) fn home(host: &Host) -> Vec<ActionId> {
 pub(super) fn module_actions(module: Module, status: &serde_json::Value) -> Vec<ActionId> {
     let mut actions = match module {
         Module::Multica => vec![Status(module), Logs(module), Engine],
-        Module::Magpie => vec![Health, Logs(module), Status(module), Entry],
+        Module::Magpie => vec![Health, Logs(module), Status(module)],
         Module::Mihomo => {
             let mut items = if status["state"] == "failed" {
                 vec![Logs(module), UpdateSource, Subscriptions]
