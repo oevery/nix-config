@@ -1,6 +1,6 @@
 use super::*;
 use rustix::{
-    event::{poll, PollFd, PollFlags},
+    event::{poll, PollFd, PollFlags, Timespec},
     fs::{fcntl_setfl, OFlags},
     process::{ioctl_tiocsctty, kill_process_group, setsid, test_kill_process_group, Pid, Signal},
     termios::Winsize,
@@ -8,6 +8,7 @@ use rustix::{
 use std::{
     fs::File,
     io::Read,
+    num::NonZeroU16,
     os::unix::process::CommandExt,
     process::{Child, ExitStatus},
 };
@@ -55,18 +56,17 @@ enum Interrupt {
     Killing,
 }
 
-fn winsize(rows: u16, cols: u16) -> Winsize {
-    Winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    }
-}
-
 impl CommandPane {
     pub fn start(mut cmd: Command, interactive: bool, rows: u16, cols: u16) -> io::Result<Self> {
-        let pty = rustix_openpty::openpty(None, Some(&winsize(rows, cols)))?;
+        let rows = NonZeroU16::new(rows).unwrap_or(NonZeroU16::MIN);
+        let cols = NonZeroU16::new(cols).unwrap_or(NonZeroU16::MIN);
+        let size = Winsize {
+            ws_row: rows.get(),
+            ws_col: cols.get(),
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pty = rustix_openpty::openpty(None, Some(&size))?;
         let terminal = File::from(pty.controller);
         fcntl_setfl(&terminal, OFlags::NONBLOCK)?;
         if interactive {
@@ -97,7 +97,7 @@ impl CommandPane {
 
     pub fn interrupt(&mut self) -> io::Result<()> {
         if matches!(self.interrupt, Interrupt::None) && self.child.try_wait()?.is_none() {
-            kill_process_group(Pid::from_child(&self.child), Signal::Int)?;
+            kill_process_group(Pid::from_child(&self.child), Signal::INT)?;
             self.interrupt = Interrupt::Grace(Instant::now());
         }
         Ok(())
@@ -109,7 +109,7 @@ impl CommandPane {
             if started.elapsed() < Duration::from_millis(350) {
                 return Ok(None);
             }
-            match kill_process_group(group, Signal::Kill) {
+            match kill_process_group(group, Signal::KILL) {
                 Ok(()) | Err(rustix::io::Errno::SRCH) => self.interrupt = Interrupt::Killing,
                 Err(err) => return Err(err.into()),
             }
@@ -171,7 +171,11 @@ impl CommandPane {
         } else {
             PollFd::new(&self.terminal, PollFlags::OUT)
         };
-        match poll(&mut [fd], 40) {
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: 40_000_000,
+        };
+        match poll(&mut [fd], Some(&timeout)) {
             Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(()),
             Err(err) => return Err(err.into()),
             Ok(_) => {}
@@ -214,14 +218,9 @@ impl CommandPane {
     pub fn transcript(&mut self) -> String {
         let (height, width) = self.screen().size();
         // 命令结束后扩大可视区域，将滚动历史和最后一屏合并为一份快照。
-        self.parser
-            .set_size(height.saturating_add(HISTORY as u16), width);
-        self.parser.set_scrollback(HISTORY);
-        let lines: Vec<_> = self
-            .screen()
-            .rows(0, u16::MAX)
-            .take(self.screen().scrollback() + usize::from(height))
-            .collect();
+        let history = self.screen().scrollback_len() as u16;
+        self.parser.set_size(height.saturating_add(history), width);
+        let lines: Vec<_> = self.screen().rows(0, width.get()).collect();
         lines.join("\n").trim_end().to_owned()
     }
 }
@@ -231,7 +230,7 @@ impl Drop for CommandPane {
         if matches!(self.interrupt, Interrupt::Grace(_))
             || matches!(self.child.try_wait(), Ok(None))
         {
-            let _ = kill_process_group(Pid::from_child(&self.child), Signal::Kill);
+            let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
             let _ = self.child.wait();
         }
     }

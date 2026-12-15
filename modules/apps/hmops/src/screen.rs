@@ -694,11 +694,8 @@ impl State {
                     match CommandPane::start(
                         cmd,
                         false,
-                        size.height.max(1),
-                        dashboard::Layout::new(size.width, size.height)
-                            .area
-                            .width
-                            .max(1),
+                        size.height,
+                        dashboard::Layout::new(size.width, size.height).area.width,
                     ) {
                         Ok(pane) => HostCheck::Running(pane),
                         Err(err) => {
@@ -908,7 +905,6 @@ impl State {
             job.elapsed = elapsed;
             let step = job.steps[job.index];
             let output = view::plan_output(size, job.steps.len());
-            let (rows, cols) = (output.height.max(1), output.width.max(1));
             let result = match &mut job.worker {
                 Some(Worker::Check(rx)) => poll(rx),
                 Some(Worker::Command(pane)) => pane
@@ -919,7 +915,7 @@ impl State {
                     None
                 }
                 None => match step.command(step.interactive()).and_then(|cmd| {
-                    CommandPane::start(cmd, step.interactive(), rows, cols)
+                    CommandPane::start(cmd, step.interactive(), output.height, output.width)
                         .map_err(|err| format!("无法启动{}：{err}", step.label))
                 }) {
                     Ok(pane) => {
