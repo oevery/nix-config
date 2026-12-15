@@ -78,6 +78,19 @@ Rust 由 mise 按需安装，而不是在激活时下载。需要时运行 `mise
 - [Linux Nix daemon 配置](docs/linux-nix-conf.md)和 [macOS 系统模块](modules/darwin/nix-darwin/core.nix)：区分用户设置与系统设置。
 - [macOS Quarantine 排障](docs/quarantine.md)：应用提示“已损坏”时，先检查来源和签名。
 
+## Python 开发与测试
+
+在仓库根目录使用 mise 提供的 Python 和 uv，按 `uv.lock` 创建或同步 `.venv`，再运行 `mihomoctl` 测试：
+
+```bash
+uv sync --locked --python "$(mise which python)"
+uv run --locked python -m unittest discover -s modules/apps/mihomo/tests
+```
+
+测试通过时会输出 `OK`。在 Zed 中选择 `.venv/bin/python` 作为项目解释器，让 Pyrefly 找到 PyYAML。此环境仅用于开发和测试，`mihomoctl` 运行时仍由 Nix 提供 Python 和 PyYAML。
+
+新增开发依赖时运行 `uv add --dev <包名>`，将 `pyproject.toml` 和 `uv.lock` 一起提交。
+
 ## 新增主机
 
 1. 在 `hosts/` 中参考同平台示例，用 `mkHost` 声明系统、用户和模块组。`modules` 只接受[模块注册表](lib/default.nix)中的名称；选入 `apps/<应用>` 即启用，无需第二个开关。每个应用的 `default.nix` 按操作系统声明实现和支持的架构。主机只填完整 `system`；例如在 Mac 选择 Linux 网关模块会报 `apps/magpie 暂不支持 aarch64-darwin`，并不影响现有桌面 cask。

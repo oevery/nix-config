@@ -101,10 +101,6 @@ in
     enable = true;
     nix-direnv.enable = true;
     enableZshIntegration = true;
-    mise = {
-      enable = true;
-      package = misePackage;
-    };
     config.global.warn_timeout = "1m";
   };
 
