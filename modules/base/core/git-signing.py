@@ -1,14 +1,14 @@
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
 def command(args, data=None):
-    result = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    result = subprocess.run(args, input=data, capture_output=True, check=False)
     if result.returncode:
         raise SystemExit(f"Git signing: {args[0]} {args[1]} failed; signing configuration not updated")
     return result.stdout

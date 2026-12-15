@@ -10,7 +10,6 @@ import unicodedata
 import unittest
 from pathlib import Path
 
-
 BINARY = Path(os.environ.get("HMOPS_TEST_BIN", Path(__file__).resolve().parents[1] / "target/debug/hmops")).resolve()
 CONTROLLER = """#!/bin/sh
 if test "$1" = --hmops-auth; then
@@ -120,7 +119,7 @@ class ConsoleTest(unittest.TestCase):
         button = {"up": 64, "down": 65}[direction]
         self.tmux("send-keys", "-t", "fixture", "-l", f"\x1b[<{button};{x};{y}M" * count)
 
-    def position(self, label, last=False):
+    def position(self, label, last=False) -> tuple[int, int]:
         frame = self.see(label)
         rows = list(enumerate(frame.splitlines(), 1))
         for y, line in reversed(rows) if last else rows:
@@ -128,6 +127,7 @@ class ConsoleTest(unittest.TestCase):
                 x = 1 + sum(2 if unicodedata.east_asian_width(ch) in ("F", "W") else 1
                             for ch in line[:line.index(label)])
                 return x, y
+        self.fail(f"Could not locate {label!r} on a single line")
 
     def click(self, label, last=False):
         x, y = self.position(label, last)

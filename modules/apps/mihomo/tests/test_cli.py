@@ -18,7 +18,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-
 SOURCE = Path(__file__).resolve().parents[1] / "ctl"
 sys.path.insert(0, str(SOURCE))
 import launchd
@@ -54,6 +53,8 @@ class ControllerTest(unittest.TestCase):
         entry = self.root / "cli.py"
         shutil.copyfile(SOURCE / "mihomoctl.py", entry)
         spec = importlib.util.spec_from_file_location("fixture_cli", entry)
+        if spec is None or spec.loader is None:
+            self.fail(f"Could not load CLI fixture from {entry}")
         self.cli = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, backend=systemd):
             spec.loader.exec_module(self.cli)
@@ -106,9 +107,12 @@ class ControllerTest(unittest.TestCase):
     def run_cli(self, *args, stdin=""):
         out = io.StringIO()
         stream = io.StringIO(stdin) if isinstance(stdin, str) else stdin
-        with patch.object(sys, "argv", ["mihomoctl", *args]), patch.object(sys, "stdin", stream):
-            with contextlib.redirect_stdout(out):
-                self.cli.main()
+        with (
+            patch.object(sys, "argv", ["mihomoctl", *args]),
+            patch.object(sys, "stdin", stream),
+            contextlib.redirect_stdout(out),
+        ):
+            self.cli.main()
         return out.getvalue()
 
     def test_public_status_never_opens_subscription_sources(self):
@@ -243,9 +247,12 @@ class ControllerTest(unittest.TestCase):
             if target == self.registry and json.loads(target.read_bytes())["active_id"] == 2:
                 raise KeyboardInterrupt
 
-        with patch.object(os, "replace", interrupted), contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(KeyboardInterrupt):
-                self.run_cli("subscription", "use", "second")
+        with (
+            patch.object(os, "replace", interrupted),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.run_cli("subscription", "use", "second")
         self.assertEqual(self.config.read_text(), self.responses["https://example.invalid/first"])
         self.assertEqual(json.loads(self.run_cli("subscription", "list", "--json"))["active_id"], 1)
 
@@ -312,9 +319,12 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(result.splitlines(), ["previous", "current"])
 
     def test_reload_requires_sudo_and_does_not_apply_subscriptions(self):
-        with patch.object(os, "geteuid", return_value=501), patch.object(os, "execv", side_effect=PermissionError) as sudo:
-            with self.assertRaises(PermissionError):
-                self.run_cli("--non-interactive", "reload")
+        with (
+            patch.object(os, "geteuid", return_value=501),
+            patch.object(os, "execv", side_effect=PermissionError) as sudo,
+            self.assertRaises(PermissionError),
+        ):
+            self.run_cli("--non-interactive", "reload")
         binary, args = sudo.call_args.args
         self.assertEqual((binary, args[:3], args[-1]), ("/fixture/sudo", ["sudo", "-n", "--"], "reload"))
         self.pid = 40
@@ -325,9 +335,12 @@ class ControllerTest(unittest.TestCase):
 
     def test_tui_authorization_on_piped_stdio(self):
         for mode, flags in (("cached", ["-n"]), ("terminal", [])):
-            with patch.object(os, "geteuid", return_value=501), patch.object(os, "execv", side_effect=PermissionError) as sudo:
-                with self.assertRaises(PermissionError):
-                    self.run_cli("--hmops-auth", mode, "subscription", "list", "--json")
+            with (
+                patch.object(os, "geteuid", return_value=501),
+                patch.object(os, "execv", side_effect=PermissionError) as sudo,
+                self.assertRaises(PermissionError),
+            ):
+                self.run_cli("--hmops-auth", mode, "subscription", "list", "--json")
             self.assertEqual(sudo.call_args.args, ("/fixture/sudo", [
                 "sudo", *flags, "--", "/fixture/python", "-I", str(self.root.resolve()),
                 "--hmops-auth", mode, "subscription", "list", "--json",
@@ -380,7 +393,7 @@ class ControllerTest(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b'{"type":"warning","payload":"fixture message"}\n')
 
-            def log_message(self, *args):
+            def log_message(self, format: str, *args: object) -> None:
                 pass
 
         with HTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -389,9 +402,12 @@ class ControllerTest(unittest.TestCase):
             worker = threading.Thread(target=server.handle_request, daemon=True)
             worker.start()
             out = io.StringIO()
-            with contextlib.redirect_stdout(out), patch.object(sys, "argv", ["mihomoctl", "logs", "--live", "--level", "warning"]):
-                with self.assertRaisesRegex(ControlError, "已断开"):
-                    self.cli.main()
+            with (
+                contextlib.redirect_stdout(out),
+                patch.object(sys, "argv", ["mihomoctl", "logs", "--live", "--level", "warning"]),
+                self.assertRaisesRegex(ControlError, "已断开"),
+            ):
+                self.cli.main()
             worker.join(3)
         self.assertEqual(requests, [("/logs?level=warning", "Bearer fixture")])
         self.assertEqual(out.getvalue(), "[warning] fixture message\n")
