@@ -55,7 +55,7 @@ def live(config_path, level):
     try:
         config = yaml.safe_load(config_path.read_bytes())
         if not isinstance(config, dict):
-            raise ValueError()
+            raise TypeError()
         unix_path = config.get("external-controller-unix")
         endpoint = urlsplit("//" + (config.get("external-controller") or ""))
         if unix_path and isinstance(unix_path, str) and os.path.isabs(unix_path):

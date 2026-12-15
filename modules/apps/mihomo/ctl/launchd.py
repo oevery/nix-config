@@ -46,13 +46,13 @@ class Backend:
             return "running", pid
         if self.run_marker.exists():
             return "starting", None
-        if re.search(r"^\s*last exit code = (?!0\s*$)-?\d+\s*$", info, re.M):
+        if re.search(r"^\s*last exit code = (?!0\s*$)-?\d+\s*$", info, re.MULTILINE):
             return "failed", None
         return "stopped", None
 
     @staticmethod
     def pid_from_info(info):
-        match = re.search(r"^\s*pid = (\d+)$", info or "", re.M)
+        match = re.search(r"^\s*pid = (\d+)$", info or "", re.MULTILINE)
         return int(match[1]) if match else None
 
     def autostart_enabled(self):

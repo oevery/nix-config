@@ -4,20 +4,34 @@ import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TypedDict
 from urllib.parse import urlsplit
 
 from errors import ControlError
 from paths import require_root_owned
 
 
+class Subscription(TypedDict):
+    id: int
+    name: str
+    url: str
+
+
+class SubscriptionRegistry(TypedDict):
+    next_id: int
+    active_id: int | None
+    subscriptions: list[Subscription]
+
+
 def check_url(url, *, allow_legacy_port=False):
+    invalid_url = "请输入有效的 HTTPS 地址，不要包含用户名、密码或空白字符。"
     try:
         parsed = urlsplit(url)
         valid = parsed.scheme == "https" and parsed.hostname and parsed.username is None
     except ValueError:
-        valid = False
+        raise ControlError(invalid_url) from None
     if not valid or any(char in '"\\' or char.isspace() or not char.isprintable() for char in url):
-        raise ControlError("请输入有效的 HTTPS 地址，不要包含用户名、密码或空白字符。")
+        raise ControlError(invalid_url)
     if not allow_legacy_port:
         try:
             valid_port = parsed.port != 0 and not parsed.netloc.endswith(":")
@@ -27,11 +41,11 @@ def check_url(url, *, allow_legacy_port=False):
             raise ControlError("HTTPS 地址中指定的端口必须是 1 到 65535 的整数。")
 
 
-def empty():
+def empty() -> SubscriptionRegistry:
     return {"next_id": 1, "active_id": None, "subscriptions": []}
 
 
-def load(path):
+def load(path: Path) -> SubscriptionRegistry:
     if require_root_owned(path, stat.S_ISREG, missing_ok=True) is None:
         return empty()
     try:
@@ -51,7 +65,7 @@ def load(path):
         for row in rows:
             check_url(row["url"], allow_legacy_port=True)
         return data
-    except (ValueError, KeyError, TypeError, AttributeError, UnicodeError, ControlError):
+    except (ValueError, KeyError, TypeError, AttributeError, ControlError):
         raise ControlError("订阅表无效，未覆盖现有记录。") from None
 
 
@@ -78,16 +92,16 @@ def check_name(data, name, *, except_id=None):
         raise ControlError("订阅名称已存在。")
 
 
-def add(data, name, url, *, allow_legacy_port=False):
+def add(data: SubscriptionRegistry, name: str, url: str, *, allow_legacy_port=False) -> Subscription:
     check_name(data, name)
     check_url(url, allow_legacy_port=allow_legacy_port)
-    row = {"id": data["next_id"], "name": name, "url": url}
+    row: Subscription = {"id": data["next_id"], "name": name, "url": url}
     data["subscriptions"].append(row)
     data["next_id"] += 1
     return row
 
 
-def select(data, *, name=None, identifier=None):
+def select(data: SubscriptionRegistry, *, name=None, identifier=None) -> Subscription:
     for row in data["subscriptions"]:
         if row["name"] == name or row["id"] == identifier:
             return row

@@ -15,13 +15,12 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import yaml
+
 import logs
 import subscriptions
-
 from backend import Backend
 from errors import ControlError
 from paths import require_root_owned
-
 
 APP_DIR = Path(__file__).resolve().parent
 SETTINGS = json.loads((APP_DIR / "settings.json").read_text())
@@ -104,7 +103,7 @@ def probe(interface):
         SETTINGS["curlPath"], "-q", "--noproxy", "*", "--interface", f"if!{interface}",
         "--silent", "--output", os.devnull, "--write-out", "%{http_code}", "--max-time", "8",
         "https://connectivitycheck.gstatic.com/generate_204",
-    ], capture_output=True, text=True)
+    ], check=False, capture_output=True, text=True)
     if result.returncode or result.stdout != "204":
         raise ControlError("指定 TUN 接口未取得预期 HTTPS 204 回执。")
     print(f"{interface} 的 HTTPS 出口已验证；不代表所有目标或规则均可用。")
@@ -119,6 +118,7 @@ def download(url, target):
             "--max-filesize", "10485760", "--output", target, "--config", "-",
         ],
         input=f'url = "{url}"\n',
+        check=False,
         text=True,
     )
     if result.returncode:
@@ -136,6 +136,7 @@ def validate(candidate):
         raise ControlError("请使用包含 `rules` 的完整 Mihomo 配置，而不是节点订阅。")
     result = subprocess.run(
         [SETTINGS["mihomoPath"], "-d", STATE, "-f", candidate, "-t"],
+        check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         timeout=60,
@@ -154,15 +155,14 @@ def validate(candidate):
 def restart_and_check(service, old_pid):
     service.restart()
     deadline = time.monotonic() + 20
-    observed_pid = None
+    observation = None
     while time.monotonic() < deadline:
         pid = service.pid()
         if pid is None or pid == old_pid:
-            observed_pid = None
-        elif pid != observed_pid:
-            observed_pid = pid
-            stable_since = time.monotonic()
-        elif time.monotonic() - stable_since >= 2:
+            observation = None
+        elif observation is None or pid != observation[0]:
+            observation = (pid, time.monotonic())
+        elif time.monotonic() - observation[1] >= 2:
             return
         time.sleep(0.25)
     raise ControlError("Mihomo 未能稳定运行。")
@@ -284,10 +284,10 @@ def manage(args, service):
                 marker = "*" if row["id"] == data["active_id"] else " "
                 print(f"{marker} {row['id']}\t{row['name']}")
         return
-    if getattr(args, "stdin", False):
-        url = args.url if args.auth_mode else sys.stdin.readline().rstrip("\r\n")
+    if getattr(args, "stdin", False) and not args.auth_mode:
+        args.url = sys.stdin.readline().rstrip("\r\n")
     if args.action == "add":
-        row = subscriptions.add(data, args.name, url)
+        row = subscriptions.add(data, args.name, args.url)
         finish_preparation(args)
         subscriptions.save(REGISTRY, data)
         print(f"已添加订阅 #{row['id']} {row['name']}，尚未应用。")
@@ -299,8 +299,8 @@ def manage(args, service):
                 subscriptions.check_name(data, args.new_name, except_id=selected["id"])
                 selected["name"] = args.new_name
             if args.stdin:
-                subscriptions.check_url(url)
-                selected["url"] = url
+                subscriptions.check_url(args.url)
+                selected["url"] = args.url
             finish_preparation(args)
             subscriptions.save(REGISTRY, data)
             message = f"已保存订阅 #{selected['id']}。"
@@ -424,7 +424,7 @@ def main():
     require_root_owned(lock_path, stat.S_ISREG, missing_ok=True)
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if args.command == "boot_autostart":
+        if args.command == "boot_autostart" and hasattr(service, "boot_autostart"):
             if args.skip and require_root_owned(LEGACY_SOURCE, stat.S_ISREG, missing_ok=True):
                 LEGACY_SOURCE.chmod(0o600)
             return service.boot_autostart(skip=args.skip)

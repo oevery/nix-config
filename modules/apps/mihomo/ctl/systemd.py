@@ -5,7 +5,6 @@ from pathlib import Path
 from errors import ControlError
 from paths import require_root_owned
 
-
 INSTALLED_UNIT = Path("/etc/systemd/system/mihomo.service")
 PINNED_UNIT = Path("/nix/var/nix/gcroots/mihomo-unit/lib/systemd/system/mihomo.service")
 
@@ -32,10 +31,11 @@ class Backend:
         if result.returncode or properties.get("LoadState") != "loaded":
             raise ControlError("无法查询 systemd 服务。")
         pid = properties.get("MainPID", "0")
-        if properties.get("ActiveState") == "active" and pid.isdecimal() and int(pid) > 0:
+        active_state = properties.get("ActiveState", "")
+        if active_state == "active" and pid.isdecimal() and int(pid) > 0:
             return "running", int(pid)
         return {"inactive": "stopped", "failed": "failed", "activating": "starting",
-                "deactivating": "stopping"}.get(properties.get("ActiveState"), "unknown"), None
+                "deactivating": "stopping"}.get(active_state, "unknown"), None
 
     def require_managed(self, *, applying):
         result = self.run("show", "--all", "--property=Id,LoadState,FragmentPath,DropInPaths,NeedDaemonReload",
