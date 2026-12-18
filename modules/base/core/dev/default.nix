@@ -93,7 +93,7 @@ in
     enableZshIntegration = true;
     # 按主机的实际交互环境选择，不以包是否存在判断图形会话。
     pinentry.package = pkgs.${host.pinentryPackage};
-    defaultCacheTtl = 10800;
+    defaultCacheTtl = 43200;
     maxCacheTtl = 86400;
   };
 
