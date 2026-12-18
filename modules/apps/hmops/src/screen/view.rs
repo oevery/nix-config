@@ -76,6 +76,7 @@ fn maintenance(frame: &mut Frame, hits: &mut Hits, area: Rect, items: &[ActionId
                 Diff => "对比工作区与当前提交的锁文件",
                 Plan(Mode::All) => "预览日常更新及宿主系统升级",
                 Check => "运行主机配置检查并查看结果",
+                Clean => "选择清理项目并预览命令",
                 _ => "",
             };
             (action.index_label(), description)
@@ -334,6 +335,18 @@ fn route(frame: &mut Frame, hits: &mut Hits, area: Rect, host: &Host, state: &St
                 state.content_focused(),
             );
         }
+        Route::Cleanup(choices) => {
+            dashboard::section(frame, area, "清理空间");
+            let options: Vec<_> = choices
+                .options()
+                .map(|index| choices.choice(index))
+                .collect();
+            if options.is_empty() {
+                row(frame, area, 2, "本机没有可用的清理工具");
+            } else {
+                described_items(frame, hits, after(area, 2), &options, state);
+            }
+        }
         Route::Plan(mode) => plan::draw(frame, hits, area, host, state, mode, &labels),
     }
 }
@@ -428,6 +441,9 @@ pub(super) fn draw(
             task.hint()
         } else {
             match &state.job {
+                Some(_) if matches!(state.report_mode, Some(Mode::Clean(_))) => {
+                    "清理仍在执行 · Ctrl+C 中断"
+                }
                 Some(job) if job.steps[job.index].interactive() => "更新仍在执行 · Ctrl+C 中断",
                 Some(_) => "更新仍在执行",
                 None if state.checking_host() => "主机检查仍在执行 · Ctrl+C 中断",
@@ -479,11 +495,20 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
                 hits,
                 &format!("{target} / {}", id.label()),
                 62,
-                10,
+                if matches!(id, Apply(Mode::Clean(_))) {
+                    12
+                } else {
+                    10
+                },
                 None,
             );
             let mut impact = id.impact().unwrap_or("").to_owned();
-            if matches!(id, Apply(_)) && host.system.ends_with("-darwin") {
+            if let Apply(Mode::Clean(choices)) = id {
+                for command in choices.commands() {
+                    impact.push('\n');
+                    impact.push_str(&command);
+                }
+            } else if matches!(id, Apply(_)) && host.system.ends_with("-darwin") {
                 impact.push_str(" 应用 Darwin 配置时也可能更新或清理 Homebrew 软件。");
             }
             row(
@@ -580,7 +605,14 @@ fn draw_body(frame: &mut Frame, hits: &mut Hits, page: &PageLayout, host: &Host,
                 state.note.clone()
             };
             row(frame, page.notice, 0, notice);
-            if state.route == Route::Logs {
+            if matches!(state.route, Route::Cleanup(_)) {
+                vec![
+                    Hint("↑↓ 选择"),
+                    Key(Char(' '), "勾选"),
+                    Key(Enter, "查看计划"),
+                    Key(Esc, "返回"),
+                ]
+            } else if state.route == Route::Logs {
                 vec![Hint("↑↓ 选择"), Key(Enter, "查看")]
             } else if state.route == Route::Module(Module::Mihomo, Tab::Overview) {
                 vec![

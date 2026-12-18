@@ -56,10 +56,16 @@ Multica 和 Magpie 的「查询服务状态」在详情页显示缓存的 `LoadS
 | `hmops sync` | 要求干净工作区，快进同步并按已有锁文件切换 |
 | `hmops update` | 同步后运行 `flu`、`hms` 或 `drs`，再 `mise upgrade --global` |
 | `hmops update --all` | 另外执行 macOS 软件更新或 Debian apt 更新／升级 |
+| `hmops clean` | 打开「维护 → 清理空间」，空格勾选，Enter 预览，确认后执行 |
+| `hmops clean --plan` | 只列出所选命令，可与清理选项组合 |
 
 Agent 可在更新命令末尾加 `--json`：不请求人工认证，结果包含已完成阶段，失败时还包括 `STEP_FAILED`、失败阶段、未执行阶段和非零退出码。`hmops update --plan --json` 只返回计划。
 
 更新前用 `hmops update --all --plan` 查看顺序。仓库位置与 `hc`、`flu` 相同，为 `~/.config/home-manager`。更新只在上一步成功后继续，不自动 stash、reset、提交、推送或回滚。`flu` 会留下未提交的锁文件差异，未处理前下一次同步会拒绝运行。`drs` 可能升级或清理 Homebrew；Linux 激活可能更新 runner 和网关。确保空闲再切换。`update --all` 不会额外刷新 Mihomo 订阅。系统操作交回原命令处理认证，Agent 可显式使用 `--non-interactive`；没有权限或外部工具需要额外输入时不应视为成功。SSH 断开不保证任务继续，长操作请使用已有的持久终端会话。
+
+**清理空间：** 共享配置关闭 mise 升级后的自动清理。默认勾选可用的 mise 未使用版本（`--mise`）和 APT 过期缓存（`--apt`）。APT 无用依赖（`--autoremove`）与 Docker（`--docker`）需手动选择。显式选项替换默认选择，例如 `hmops clean --mise --apt --plan`。去掉 `--plan` 后在终端预览并确认。
+
+每次进入清理计划都先预览命令，可通过「查看上次执行记录」回看最近一次操作。「查看清理详情」会列出 mise 候选版本、模拟 APT 依赖卸载或显示 Docker 空间占用。请核对未被 mise 追踪的项目所需版本。Docker 使用当前上下文，清理已停止容器、闲置网络、悬空镜像和构建缓存，保留数据卷。
 
 **模块操作：**
 

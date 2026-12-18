@@ -1,13 +1,13 @@
 mod ops;
 mod screen;
 
-use ops::{Host, Mode};
+use ops::{Cleanup, Host, Mode};
 use std::{
     env,
     io::{self, IsTerminal},
 };
 
-const HELP: &str = "hmops — 控制台\n  tui [--motion full|reduced|off]\n  modules [--json] | status [--json] | check\n  sync | update [--all]\n  sync / update 支持 --plan（只列步骤）、--non-interactive（不请求人工认证）";
+const HELP: &str = "hmops — 控制台\n  tui [--motion full|reduced|off]\n  modules [--json] | status [--json] | check\n  sync | update [--all]\n  clean [--mise] [--apt] [--autoremove] [--docker] [--plan]\n  sync / update 支持 --plan（只列步骤）、--non-interactive（不请求人工认证）";
 
 fn run(args: &[&str]) -> Result<(), String> {
     if matches!(args, [] | ["help"] | ["--help"] | ["-h"]) {
@@ -32,8 +32,48 @@ fn run(args: &[&str]) -> Result<(), String> {
     };
     let host = Host::load()?;
     match args {
-        ["tui"] => screen::run(&host, None),
-        ["tui", "--motion", mode @ ("full" | "reduced" | "off")] => screen::run(&host, Some(*mode)),
+        ["clean", options @ ..] => {
+            let flags: Vec<_> = options
+                .iter()
+                .copied()
+                .filter(|arg| *arg != "--plan")
+                .collect();
+            let cleanup = Cleanup::new(&host, &flags)?;
+            if options.contains(&"--plan") {
+                if cleanup.is_empty() {
+                    println!("本机没有默认清理项目");
+                }
+                for command in cleanup.commands() {
+                    println!("{command}");
+                }
+                return Ok(());
+            }
+            if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                return Err("清理需要交互终端，可用 hmops clean --plan 查看计划".into());
+            }
+            if flags.is_empty() {
+                return screen::run(&host, None, Some(cleanup));
+            }
+            println!("{}", cleanup.details());
+            for command in cleanup.commands() {
+                println!("› {command}");
+            }
+            println!("确认执行以上清理？[y/N]");
+            let mut answer = String::new();
+            io::stdin()
+                .read_line(&mut answer)
+                .map_err(|err| err.to_string())?;
+            if !answer.trim().eq_ignore_ascii_case("y") {
+                return Ok(());
+            }
+            host.execute(Mode::Clean(cleanup), true, false, |line| {
+                eprintln!("{line}")
+            })
+        }
+        ["tui"] => screen::run(&host, None, None),
+        ["tui", "--motion", mode @ ("full" | "reduced" | "off")] => {
+            screen::run(&host, Some(*mode), None)
+        }
         ["modules", "--json"] => {
             println!("{}", serde_json::json!(host.modules));
             Ok(())
@@ -77,7 +117,7 @@ fn run(args: &[&str]) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            host.update(
+            host.execute(
                 mode,
                 !machine && !unattended && io::stdin().is_terminal() && io::stderr().is_terminal(),
                 machine,

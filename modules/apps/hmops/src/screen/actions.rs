@@ -38,6 +38,9 @@ impl Verb {
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ActionId {
+    Clean,
+    ToggleClean(usize),
+    CleanDetails,
     Plan(Mode),
     Apply(Mode),
     Diff,
@@ -54,6 +57,7 @@ pub(super) enum ActionId {
     Health,
     Engine,
     UpdateReport,
+    LastReport,
     ServiceControls,
 }
 use ActionId::*;
@@ -80,9 +84,14 @@ impl ActionId {
     }
     pub fn label(self) -> &'static str {
         match self {
+            Clean => "清理空间",
+            ToggleClean(_) => "切换选择",
+            CleanDetails => "查看清理详情",
+            Plan(Mode::Clean(_)) => "清理计划",
             Plan(Mode::Sync) => "同步已锁定配置",
             Plan(Mode::Daily) => "预览主机更新",
             Plan(Mode::All) => "预览完整系统更新",
+            Apply(Mode::Clean(_)) => "执行清理",
             Apply(_) => "执行此计划",
             Diff => "查看锁文件变更",
             Check => "检查主机配置",
@@ -100,6 +109,7 @@ impl ActionId {
             Health => "检查网关健康",
             Engine => "检查执行环境",
             UpdateReport => "查看本次执行记录",
+            LastReport => "查看上次执行记录",
             ServiceControls => "服务控制",
         }
     }
@@ -124,6 +134,7 @@ impl ActionId {
                 "读取私有订阅列表需要管理员授权；旧来源可能迁移为当前订阅，不会下载或切换配置。",
             ),
             UpdateSource => Some("将刷新当前订阅并校验配置；配置改变且服务运行时将重启。"),
+            Apply(Mode::Clean(_)) => Some("请核对清理范围，操作无法撤销。"),
             Apply(Mode::All) => Some("将更新锁文件、应用配置并执行宿主操作系统更新。"),
             Apply(Mode::Daily) => Some("将快进同步、更新锁文件、应用配置并更新 mise 工具。"),
             Apply(Mode::Sync) => Some("将快进同步并按锁文件应用配置；可能重启服务。"),

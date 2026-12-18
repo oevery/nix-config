@@ -718,6 +718,111 @@ exit 7
             time.sleep(.03)
         self.assertEqual(self.tmux("display-message", "-pt", "fixture", "#{pane_dead_status}").strip(), "0")
 
+    def clean_tools(self):
+        for name in ("mise", "docker", "sudo", "apt-get"):
+            tool = self.root / name
+            tool.write_text("""#!/bin/sh
+echo "${0##*/} $*" >> "$HOME/calls"
+echo "fixture $*" >&2
+""")
+            tool.chmod(0o700)
+        return self.root / "calls"
+
+    def test_clean_plan_is_static_and_explicit_flags_replace_defaults(self):
+        calls = self.clean_tools()
+        env = dict(os.environ, HOME=str(self.root), XDG_CONFIG_HOME=str(self.root), PATH=str(self.root))
+
+        def plan(*flags):
+            return subprocess.run([BINARY, "clean", *flags, "--plan"], env=env,
+                                  text=True, capture_output=True)
+
+        self.assertEqual(plan().stdout.splitlines(), ["mise prune --tools", "sudo apt-get autoclean"])
+        self.assertEqual(plan("--docker", "--autoremove").stdout.splitlines(),
+                         ["sudo apt-get autoremove", "docker system prune"])
+        self.assertNotEqual(plan("--all").returncode, 0)
+        self.manifest.write_text(json.dumps({"name": "mac", "system": "aarch64-darwin", "modules": []}))
+        self.assertEqual(plan().stdout.splitlines(), ["mise prune --tools"])
+        self.assertNotEqual(plan("--mise", "--apt").returncode, 0)
+        self.assertFalse(calls.exists())
+
+    def test_clean_selection_preview_and_confirmation(self):
+        calls = self.clean_tools()
+        self.start(80, 24)
+        self.click("维护")
+        self.click("清理空间")
+        self.see("[✓] mise", "[✓] APT 过期缓存", "[ ] APT 无用依赖", "[ ] Docker")
+        self.click("APT 无用依赖")
+        self.click("Docker 未使用资源")
+        self.keys("Enter")
+        self.click("执行清理")
+        self.see("› [ 取消 ]", "docker system prune")
+        self.keys("Enter", "Escape")
+        self.see("[✓] Docker")
+        self.keys("Space", "Down", "Space", "Down", "Space", "Down", "Space", "Enter")
+        self.see("请先选择清理项目")
+        self.click("Docker 未使用资源")
+        self.keys("Enter")
+        self.see("docker system prune", "查看清理详情")
+        self.click("执行清理")
+        self.see("› [ 取消 ]")
+        self.keys("Enter", "Escape")
+        self.see("[✓] Docker")
+        self.assertFalse(calls.exists())
+        self.keys("Escape")
+        self.see("➤ 清理空间")
+        self.keys("/", "清理空间", "Enter", "Enter")
+        self.see("mise prune --tools", "sudo apt-get autoclean")
+        self.click("查看清理详情")
+        self.see("fixture prune --tools --dry-run")
+        self.keys("Escape")
+        self.click("执行清理")
+        self.click("[ 执行清理 ]")
+        self.see("清理完成", "查看本次执行记录")
+        self.assertEqual(calls.read_text().splitlines(),
+                         ["mise prune --tools --dry-run", "mise prune --tools", "sudo apt-get autoclean"])
+
+        self.keys("Escape")
+        self.see("[✓] mise")
+        self.keys("Enter")
+        self.see("只读预览", "mise prune --tools", "➤ 查看清理详情")
+        self.keys("Escape")
+        self.see("[✓] mise")
+        self.keys("Space", "Enter")
+        frame = self.see("只读预览", "sudo apt-get autoclean", "查看上次执行记录")
+        self.assertNotIn("mise prune", frame)
+        self.click("查看上次执行记录")
+        self.see("清理空间 / 执行记录", "fixture prune --tools")
+
+    def test_clean_details_reuse_only_pending_matching_selection(self):
+        calls = self.clean_tools()
+        hold = self.root / "hold-preview"
+        hold.touch()
+        self.addCleanup(hold.unlink, missing_ok=True)
+        with (self.root / "mise").open("a") as script:
+            script.write('while test -e "$HOME/hold-preview"; do sleep .03; done\n')
+        self.start(104, 28)
+        self.keys("/", "清理空间", "Enter", "Enter")
+        self.click("查看清理详情")
+        self.see("读取中")
+        self.keys("Escape")
+        self.see("清理命令")
+        self.keys("Escape")
+        self.see("[✓] mise")
+        self.keys("Space", "Enter", "Enter")
+        self.see("仅清理已无法下载的软件包缓存")
+        self.keys("Escape")
+        self.see("清理命令")
+        self.keys("Escape")
+        self.see("[ ] mise")
+        self.keys("Space", "Enter", "Enter")
+        self.see("读取中")
+        hold.unlink()
+        self.see("fixture prune --tools --dry-run")
+        self.keys("Escape")
+        self.click("查看清理详情")
+        self.see("fixture prune --tools --dry-run")
+        self.assertEqual(calls.read_text().splitlines(), ["mise prune --tools --dry-run"] * 2)
+
     def start_update(self, width, hms=None):
         (self.root / ".config/home-manager").mkdir(parents=True)
         programs = {

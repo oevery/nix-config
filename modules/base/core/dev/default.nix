@@ -118,6 +118,7 @@ in
         github.credential_command = "gh auth token";
         npm.package_manager = "pnpm";
         pipx.uvx = true;
+        upgrade.auto_prune = false;
       };
       tools = {
         # mise 自身辅助工具。

@@ -9,7 +9,7 @@ mod subscriptions;
 mod theme;
 mod update;
 mod view;
-use crate::ops::{failure, output, repo, Host, Mode, Step};
+use crate::ops::{failure, output, repo, Cleanup, Host, Mode, Step};
 use actions::{ActionId, ActionId::*, Module, Tab};
 use crossterm::{
     event::{
@@ -53,6 +53,12 @@ fn poll<T>(rx: &Receiver<Reply<T>>) -> Option<Reply<T>> {
         Err(TryRecvError::Disconnected) => Some(Err("后台任务已中断".into())),
     }
 }
+#[derive(PartialEq, Eq, Hash)]
+enum ReaderQuery {
+    Diff,
+    Clean(Cleanup),
+}
+
 struct StatusQuery {
     started: Instant,
     reply: Receiver<Reply<Value>>,
@@ -95,6 +101,7 @@ enum Route {
     Services,
     Logs,
     Module(Module, Tab),
+    Cleanup(Cleanup),
     Plan(Mode),
 }
 impl Route {
@@ -105,7 +112,7 @@ impl Route {
         use dashboard::Target;
         match self {
             Self::Home => Target::Overview,
-            Self::Maintenance | Self::Plan(_) => Target::Maintenance,
+            Self::Maintenance | Self::Cleanup(_) | Self::Plan(_) => Target::Maintenance,
             Self::Services | Self::Module(..) => Target::Services,
             Self::Logs => Target::Logs,
         }
@@ -198,7 +205,7 @@ struct State {
     palette: Option<(String, usize)>,
     capacity: Option<(u64, u8)>,
     capacity_query: Option<Receiver<Reply<(u64, u8)>>>,
-    diff_query: Option<Rc<Receiver<Reply<String>>>>,
+    reader_queries: HashMap<ReaderQuery, Rc<Receiver<Reply<String>>>>,
     services: HashMap<Module, ServiceStatus>,
     service_runs: HashMap<Module, ServiceRun>,
     compact: bool,
@@ -211,6 +218,7 @@ struct State {
     job: Option<UpdateJob>,
     report: Vec<Receipt>,
     report_mode: Option<Mode>,
+    show_report: bool,
     motion: String,
     opened: Instant,
 }
@@ -386,13 +394,19 @@ impl State {
                 .into_iter()
                 .filter(|id| self.route.section().accepts(*id))
                 .collect(),
+            Route::Cleanup(choices) => choices.options().map(ToggleClean).collect(),
             Route::Plan(mode) => {
-                let mut items = vec![Apply(mode), Diff];
-                if mode != Mode::All {
-                    items.push(Plan(Mode::All));
-                }
+                let mut items = match mode {
+                    Mode::Clean(_) => vec![CleanDetails, Apply(mode)],
+                    Mode::All => vec![Apply(mode), Diff],
+                    _ => vec![Apply(mode), Diff, Plan(Mode::All)],
+                };
                 if !self.report.is_empty() {
-                    items.insert(0, UpdateReport);
+                    if self.show_report {
+                        items.insert(0, UpdateReport);
+                    } else {
+                        items.push(LastReport);
+                    }
                 }
                 items
             }
@@ -413,7 +427,7 @@ impl State {
     }
     fn search(&self, host: &Host, text: &str) -> Vec<ActionId> {
         let mut list = actions::home(host);
-        list.extend([Plan(Mode::All), Check]);
+        list.extend([Plan(Mode::All), Check, Clean]);
         for module in [Module::Mihomo, Module::Multica, Module::Magpie] {
             if list.contains(&Open(module)) {
                 list.extend(actions::module_actions(module, self.mihomo_value()));
@@ -423,7 +437,11 @@ impl State {
             }
         }
         if !self.report.is_empty() {
-            list.push(UpdateReport);
+            list.push(if self.show_report {
+                UpdateReport
+            } else {
+                LastReport
+            });
         }
         let text = text.to_lowercase();
         list.retain(|item| {
@@ -532,7 +550,9 @@ impl State {
         }
         self.controls_open = false;
         self.capacity = None;
-        if matches!(next, Route::Plan(_)) {
+        self.show_report = false;
+        if let Route::Plan(mode @ (Mode::Sync | Mode::Daily | Mode::All)) = next {
+            self.show_report = self.report_mode == Some(mode);
             self.capacity_query
                 .get_or_insert_with(|| spawn(store_space));
         }
@@ -568,7 +588,7 @@ impl State {
         confirmed: bool,
     ) -> Reply<()> {
         if self.job.is_some() {
-            self.note = "更新正在执行，请等待本步骤结束".into();
+            self.note = "计划正在执行，请等待本步骤结束".into();
             return Ok(());
         }
         if action == Check && self.route != Route::Maintenance {
@@ -622,13 +642,37 @@ impl State {
             Open(module) => self.open_detail(Route::Module(module, Tab::Overview), host),
             Subscriptions => self.start_privileged(Operation::Open),
             ServiceControls => self.controls_open = !self.controls_open,
+            Clean => self.open_detail(Route::Cleanup(Cleanup::new(host, &[])?), host),
+            ToggleClean(index) => {
+                if let Route::Cleanup(choices) = &mut self.route {
+                    choices.toggle(index);
+                    self.note.clear();
+                }
+            }
+            CleanDetails => {
+                if let Route::Plan(Mode::Clean(choices)) = self.route {
+                    let query = self
+                        .reader_queries
+                        .entry(ReaderQuery::Clean(choices))
+                        .or_insert_with(|| Rc::new(spawn(move || Ok(choices.details()))));
+                    let mut reader =
+                        Reader::pending("清理空间 / 清理详情".into(), Rc::clone(query));
+                    reader.wrap = true;
+                    self.overlay = Overlay::Reader(reader);
+                }
+            }
             Plan(mode) => self.open_detail(Route::Plan(mode), host),
             Apply(mode) => {
                 if self.route != Route::Plan(mode) {
                     self.open_detail(Route::Plan(mode), host);
                 }
+                if matches!(mode, Mode::Clean(_)) {
+                    self.reader_queries
+                        .retain(|key, _| !matches!(key, ReaderQuery::Clean(_)));
+                }
                 self.report.clear();
                 self.report_mode = Some(mode);
+                self.show_report = true;
                 self.note.clear();
                 self.focus = 0;
                 self.job = Some(UpdateJob {
@@ -642,16 +686,21 @@ impl State {
             Logs(module) => self.open_logs(module),
             Diff => {
                 let query = self
-                    .diff_query
-                    .get_or_insert_with(|| Rc::new(spawn(lock_diff)));
+                    .reader_queries
+                    .entry(ReaderQuery::Diff)
+                    .or_insert_with(|| Rc::new(spawn(lock_diff)));
                 self.overlay = Overlay::Reader(Reader::pending(
                     "配置仓库 / 锁文件变更".into(),
                     Rc::clone(query),
                 ));
             }
-            UpdateReport => {
+            UpdateReport | LastReport => {
                 self.overlay = Overlay::Reader(Reader::text(
-                    "主机更新 / 执行记录".into(),
+                    if matches!(self.report_mode, Some(Mode::Clean(_))) {
+                        "清理空间 / 执行记录".into()
+                    } else {
+                        "主机更新 / 执行记录".into()
+                    },
                     self.report
                         .iter()
                         .map(Receipt::text)
@@ -891,14 +940,9 @@ impl State {
         if let Overlay::Reader(reader) = &mut self.overlay {
             dirty |= reader.poll();
         }
-        // 从差异视图打开日志后，日志视图可能仍持有待完成的差异查询，供返回时使用。
-        if self
-            .diff_query
-            .as_ref()
-            .is_some_and(|query| Rc::strong_count(query) == 1 && poll(query).is_some())
-        {
-            self.diff_query = None;
-        }
+        // 阅读器（包括被日志页暂时覆盖的阅读器）优先接收结果，关闭后只复用进行中的查询。
+        self.reader_queries
+            .retain(|_, query| Rc::strong_count(query) > 1 || poll(query).is_none());
         if let Some(job) = &mut self.job {
             let elapsed = job.started.elapsed().as_secs();
             dirty |= job.elapsed != elapsed;
@@ -940,6 +984,7 @@ impl State {
                 job.index += 1;
                 job.started = Instant::now();
                 job.elapsed = 0;
+                let cleaning = matches!(self.report_mode, Some(Mode::Clean(_)));
                 if failed {
                     for step in &job.steps[job.index..] {
                         self.report.push(Receipt {
@@ -950,10 +995,20 @@ impl State {
                     }
                     self.job = None;
                     self.focus = 0;
-                    self.note = "更新已停止，工作区未自动回滚".into();
+                    self.note = if cleaning {
+                        "清理已停止"
+                    } else {
+                        "更新已停止，工作区未自动回滚"
+                    }
+                    .into();
                 } else if job.index == job.steps.len() {
                     self.job = None;
-                    self.note = "更新完成".into();
+                    self.note = if cleaning {
+                        "清理完成"
+                    } else {
+                        "更新完成"
+                    }
+                    .into();
                 }
                 dirty = true;
             }
@@ -1119,7 +1174,7 @@ fn key(
         return Ok(true);
     }
     if state.job.is_some() {
-        state.note = "更新进行中；退出界面不能取消系统操作".into();
+        state.note = "计划进行中；退出界面不能取消系统操作".into();
         return Ok(true);
     }
     if !state.is_home() && state.nav_enabled() {
@@ -1247,7 +1302,8 @@ fn key(
         KeyCode::Esc if state.route == Route::Home => return Ok(false),
         KeyCode::Esc => {
             let parent = match state.route {
-                Route::Plan(_) => Route::Maintenance,
+                Route::Plan(Mode::Clean(choices)) => Route::Cleanup(choices),
+                Route::Cleanup(_) | Route::Plan(_) => Route::Maintenance,
                 Route::Module(Module::Mihomo, Tab::Diagnostics) => {
                     Route::Module(Module::Mihomo, Tab::Overview)
                 }
@@ -1307,12 +1363,23 @@ fn key(
             state.list_scroll = None;
             state.focus = shift(state.focus, 1, items.len());
         }
+        KeyCode::Char(' ') if matches!(state.route, Route::Cleanup(_)) => {
+            if let Some(&id) = items.get(state.focus) {
+                state.dispatch(id, host, display, false)?;
+            }
+        }
         KeyCode::Enter
             if state.route == Route::Module(Module::Mihomo, Tab::Overview)
                 && state.mihomo_value().is_null()
                 && state.content_query().is_some() => {}
         KeyCode::Enter => {
-            if let Some(id) = items.get(state.focus) {
+            if let Route::Cleanup(choices) = state.route {
+                if choices.is_empty() {
+                    state.note = "请先选择清理项目".into();
+                } else {
+                    state.go(Route::Plan(Mode::Clean(choices)));
+                }
+            } else if let Some(id) = items.get(state.focus) {
                 state.dispatch(*id, host, display, false)?;
             }
         }
@@ -1340,7 +1407,7 @@ impl Transition {
     }
 }
 
-pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
+pub fn run(host: &Host, motion: Option<&str>, cleanup: Option<Cleanup>) -> Reply<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("TUI 需要交互终端，请用 status --json".into());
     }
@@ -1380,7 +1447,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         palette: None,
         capacity: None,
         capacity_query: None,
-        diff_query: None,
+        reader_queries: HashMap::new(),
         services: host
             .service_modules()
             .map(|module| (module, ServiceStatus::default()))
@@ -1396,6 +1463,7 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
         job: None,
         report: vec![],
         report_mode: None,
+        show_report: false,
         motion: motion
             .unwrap_or(if env::var_os("SSH_CONNECTION").is_some() {
                 "reduced"
@@ -1405,6 +1473,9 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
             .into(),
         opened: Instant::now(),
     };
+    if let Some(choices) = cleanup {
+        state.go(Route::Cleanup(choices));
+    }
     let _restore = Restore;
     let mut display = Display::open(&state.system).map_err(|e| e.to_string())?;
     let full_motion = state.motion == "full";
@@ -1593,7 +1664,14 @@ pub fn run(host: &Host, motion: Option<&str>) -> Reply<()> {
                             state.focus = index;
                             state.header_focus = false;
                         }
-                        Some(KeyCode::Enter)
+                        if state.palette.is_none()
+                            && matches!(state.route, Route::Cleanup(_))
+                            && matches!(state.overlay, Overlay::None)
+                        {
+                            Some(KeyCode::Char(' '))
+                        } else {
+                            Some(KeyCode::Enter)
+                        }
                     }
                     (
                         MouseEventKind::Down(MouseButton::Left),

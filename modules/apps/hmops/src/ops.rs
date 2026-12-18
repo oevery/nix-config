@@ -64,19 +64,26 @@ pub enum Mode {
     Sync,
     Daily,
     All,
+    Clean(Cleanup),
 }
 #[derive(Clone, Copy)]
 pub struct Step {
     pub label: &'static str,
     program: &'static str,
     args: &'static [&'static str],
+    in_repo: bool,
 }
 impl Step {
-    fn new(label: &'static str, program: &'static str, args: &'static [&'static str]) -> Self {
+    const fn new(
+        label: &'static str,
+        program: &'static str,
+        args: &'static [&'static str],
+    ) -> Self {
         Self {
             label,
             program,
             args,
+            in_repo: true,
         }
     }
     pub fn preflight(&self) -> bool {
@@ -87,7 +94,11 @@ impl Step {
     }
     pub fn command(&self, interactive: bool) -> Result<Command, String> {
         let mut cmd = Command::new(self.program);
-        cmd.current_dir(repo()?);
+        if self.in_repo {
+            cmd.current_dir(repo()?);
+        } else {
+            cmd.current_dir(env::var_os("HOME").ok_or("缺少 HOME")?);
+        }
         if !interactive {
             cmd.stdin(Stdio::null())
                 .env("GIT_TERMINAL_PROMPT", "0")
@@ -130,6 +141,151 @@ impl Step {
         }
     }
 }
+struct CleanTask {
+    flag: &'static str,
+    default_selected: bool,
+    step: Step,
+    scope: &'static str,
+    preview: Option<(&'static str, &'static [&'static str])>,
+}
+
+const CLEAN_TASKS: [CleanTask; 4] = [
+    CleanTask {
+        flag: "--mise",
+        default_selected: true,
+        step: Step::new("mise 未使用版本", "mise", &["prune", "--tools"]),
+        scope: "清理未使用的工具版本，先核对未追踪项目的固定版本",
+        preview: Some(("mise", &["prune", "--tools", "--dry-run"])),
+    },
+    CleanTask {
+        flag: "--apt",
+        default_selected: true,
+        step: Step::new("APT 过期缓存", "sudo", &["apt-get", "autoclean"]),
+        scope: "仅清理已无法下载的软件包缓存",
+        preview: None,
+    },
+    CleanTask {
+        flag: "--autoremove",
+        default_selected: false,
+        step: Step::new("APT 无用依赖", "sudo", &["apt-get", "autoremove"]),
+        scope: "卸载自动安装且不再需要的依赖，可能包含旧内核",
+        preview: Some(("apt-get", &["-s", "autoremove"])),
+    },
+    CleanTask {
+        flag: "--docker",
+        default_selected: false,
+        step: Step::new("Docker 未使用资源", "docker", &["system", "prune"]),
+        scope: "删除已停止容器、闲置网络、悬空镜像及构建缓存，保留卷",
+        preview: Some(("docker", &["system", "df"])),
+    },
+];
+
+fn executable(name: &str) -> bool {
+    env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|dir| {
+        let path = dir.join(name);
+        path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Cleanup([Option<bool>; CLEAN_TASKS.len()]);
+
+impl Cleanup {
+    pub fn new(host: &Host, flags: &[&str]) -> Result<Self, String> {
+        let apt = host.system.ends_with("-linux") && executable("apt-get") && executable("sudo");
+        let mut choices = Self([None; CLEAN_TASKS.len()]);
+        for (index, task) in CLEAN_TASKS.iter().enumerate() {
+            let available = match task.flag {
+                "--apt" | "--autoremove" => apt,
+                _ => executable(task.step.program),
+            };
+            if available {
+                choices.0[index] = Some(flags.is_empty() && task.default_selected);
+            }
+        }
+        for flag in flags {
+            let index = CLEAN_TASKS
+                .iter()
+                .position(|task| task.flag == *flag)
+                .ok_or_else(|| format!("未知清理选项 {flag}"))?;
+            *choices.0[index]
+                .as_mut()
+                .ok_or_else(|| format!("本机不可用：{flag}"))? = true;
+        }
+        Ok(choices)
+    }
+
+    pub fn options(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(|(index, value)| value.map(|_| index))
+    }
+
+    pub fn toggle(&mut self, index: usize) {
+        if let Some(selected) = &mut self.0[index] {
+            *selected = !*selected;
+        }
+    }
+
+    pub fn choice(&self, index: usize) -> (String, &'static str) {
+        let mark = if self.0[index] == Some(true) {
+            "✓"
+        } else {
+            " "
+        };
+        let task = &CLEAN_TASKS[index];
+        (format!("[{mark}] {}", task.step.label), task.scope)
+    }
+
+    fn selected(&self) -> impl Iterator<Item = &'static CleanTask> + '_ {
+        CLEAN_TASKS
+            .iter()
+            .zip(self.0)
+            .filter_map(|(task, checked)| (checked == Some(true)).then_some(task))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.0.contains(&Some(true))
+    }
+
+    pub fn commands(&self) -> impl Iterator<Item = String> + '_ {
+        self.selected()
+            .map(|task| format!("{} {}", task.step.program, task.step.args.join(" ")))
+    }
+
+    pub fn details(self) -> String {
+        let mut lines = vec![];
+        for task in self.selected() {
+            lines.push(format!("{} · {}", task.step.label, task.scope));
+            if let Some((program, args)) = task.preview {
+                lines.push(format!("› {} {}", program, args.join(" ")));
+                match Command::new(program)
+                    .args(args)
+                    .current_dir(env::var_os("HOME").unwrap_or_default())
+                    .env("NO_COLOR", "1")
+                    .stdin(Stdio::null())
+                    .output()
+                {
+                    Ok(out) => {
+                        for data in [out.stdout, out.stderr] {
+                            lines.extend(String::from_utf8_lossy(&data).lines().map(|line| {
+                                line.chars().filter(|c| !c.is_control()).collect::<String>()
+                            }));
+                        }
+                        if !out.status.success() {
+                            lines.push(format!("预览失败（{}）", out.status));
+                        }
+                    }
+                    Err(err) => lines.push(format!("预览失败：{err}")),
+                }
+            }
+            lines.push(String::new());
+        }
+        lines.join("\n")
+    }
+}
+
 pub fn failure(steps: &[Step], index: usize, reason: String) -> String {
     let pending = steps[index + 1..]
         .iter()
@@ -203,6 +359,15 @@ impl Host {
         json!({"host":self.name,"system":self.system,"modules":self.modules,"services":services})
     }
     pub fn steps(&self, mode: Mode) -> Vec<Step> {
+        if let Mode::Clean(cleanup) = mode {
+            return cleanup
+                .selected()
+                .map(|task| Step {
+                    in_repo: false,
+                    ..task.step
+                })
+                .collect();
+        }
         let mac = self.system.ends_with("-darwin");
         let mut steps = vec![
             Step::new(
@@ -237,7 +402,7 @@ impl Host {
         }
         steps
     }
-    pub fn update(
+    pub fn execute(
         &self,
         mode: Mode,
         interactive: bool,

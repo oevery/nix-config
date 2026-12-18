@@ -10,12 +10,13 @@ pub(super) fn draw(
     labels: &[String],
 ) {
     let title = match mode {
+        Mode::Clean(_) => "清理空间",
         Mode::Sync => "同步已锁定配置",
         Mode::Daily => "日常更新",
         Mode::All => "完整系统更新",
     };
     let steps = host.steps(mode);
-    let report = if state.report_mode == Some(mode) {
+    let report = if state.show_report {
         state.report.as_slice()
     } else {
         &[]
@@ -63,10 +64,10 @@ pub(super) fn draw(
             "{}  ·  {} 个步骤  ·  {}",
             host.name,
             steps.len(),
-            if mode == Mode::All {
-                "包含宿主系统更新"
-            } else {
-                "不含宿主系统更新"
+            match mode {
+                Mode::Clean(_) => "仅处理所选项目",
+                Mode::All => "包含宿主系统更新",
+                _ => "不含宿主系统更新",
             }
         ),
     );
@@ -128,6 +129,12 @@ pub(super) fn draw(
         if let Some(reason) = stopped {
             row(frame, output, (lines.len() - start) as u16, reason.clone());
         }
+    } else if let Mode::Clean(choices) = mode {
+        dashboard::section(frame, context, "清理命令");
+        for (index, command) in choices.commands().enumerate() {
+            row(frame, context, index as u16 + 1, command);
+        }
+        actions = actions.min(steps.len() as u16 + 2);
     } else {
         actions = actions.min(3);
         dashboard::section(frame, context, "存储空间");
