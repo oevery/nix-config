@@ -59,10 +59,10 @@
     "homebrew-cask": {
       "flake": false,
       "locked": {
-        "lastModified": 1797688058,
-        "narHash": "sha256-Yb81a3wLw4tWU6Eq/6QUh+Rn+guKjXnUaoDwgoHrpY0=",
+        "lastModified": 1797776342,
+        "narHash": "sha256-yWBwZXyn//4YAftRXXM0crVd492UjT0gFdCY/y3ASPw=",
         "ref": "refs/heads/main",
-        "rev": "c9a705d7e5a4e8b0c32f06a668acd36b08335097",
+        "rev": "6e08cc68639eaf1a30a468596e604f344b34c6ba",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/homebrew/homebrew-cask.git"
@@ -76,10 +76,10 @@
     "homebrew-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1797684253,
-        "narHash": "sha256-59UCGhwl/UHKKrzgIRqQqP4XEYDeZM/+/p2AhsIMrss=",
+        "lastModified": 1797771887,
+        "narHash": "sha256-7H4EXrmIBk3u8uOz+pF8KjDhFnHQbtpkNPwBiVxEP84=",
         "ref": "refs/heads/main",
-        "rev": "da493688742816ea38e5a754760422b8874a78a2",
+        "rev": "e2964c095c94016ca35d7863eaa31063a2c96b44",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/homebrew/homebrew-core.git"
@@ -170,10 +170,10 @@
     },
     "nixpkgs-darwin": {
       "locked": {
-        "lastModified": 1797624656,
-        "narHash": "sha256-mXHp2id2m4nowF9LeHb+fDXTgBiRS9SRDgd7Mbg3+EI=",
+        "lastModified": 1797719573,
+        "narHash": "sha256-8CTsmNZe+Oh+et/qGLELdyMpkzqGqx/Z5+itXBeQVwI=",
         "ref": "nixpkgs-26.05-darwin",
-        "rev": "ef82429495c633bdcd2021b0b42256d16ac9dffe",
+        "rev": "b0d2254668e0c2a844b4fdfbcc1706d2f204f75f",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs.git"
@@ -225,10 +225,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1796436265,
-        "narHash": "sha256-FvrkC+tXHYwaAMUzBfKDwbQIvxBHfwhRmUEOt8Tr8gc=",
+        "lastModified": 1796704025,
+        "narHash": "sha256-aE8NIdGrZ/b9c6htSyYU7kl9tEXyLayCduCYMewX1Yw=",
         "ref": "master",
-        "rev": "c60841d57ffe90c58b845298e873b63cca15afdd",
+        "rev": "031cadb3ecf121a36c6808fd920bc7475e4215e7",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Mic92/sops-nix.git"
