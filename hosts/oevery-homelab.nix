@@ -10,6 +10,7 @@ mkHost (
     modules = [
       "base/core"
       "linux/core"
+      "linux/headless"
 
       "apps/hmops"
       "apps/mihomo"

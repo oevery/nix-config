@@ -8,6 +8,7 @@ let
     "darwin/gui" = ../modules/darwin/gui/default.nix;
     "linux/core" = ../modules/linux/core/default.nix;
     "linux/gui" = ../modules/linux/gui/default.nix;
+    "linux/headless" = ../modules/linux/headless.nix;
   };
 
   apps = {
