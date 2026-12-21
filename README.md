@@ -74,6 +74,7 @@ Rust 由 mise 按需安装，而不是在激活时下载。需要时运行 `mise
 - [命令速查](docs/commands-cheatsheet.md)：更新 flake、构建检查和清理旧代。
 - [hmops 控制台](modules/apps/hmops/README.md)：按本机模块使用交互终端或非交互命令，同步已锁定配置或分阶段更新。
 - [Linux 任务执行节点](docs/agent-runner.md)：组合 `apps/multica` 和 `apps/omp`，登记节点并验证 OMP 任务。
+- [Orca 桌面端与独立 Server](modules/apps/orca/README.md)：通过 EasyTier 配对 Homelab，复用已有 OMP 和 Magpie。
 - [macOS Mihomo 运维](modules/apps/mihomo/README.md)：设置完整配置源、管理进程与开机自启、检查更新和日志。
 - [Linux Nix daemon 配置](docs/linux-nix-conf.md)和 [macOS 系统模块](modules/darwin/nix-darwin/core.nix)：区分用户设置与系统设置。
 - [macOS Quarantine 排障](docs/quarantine.md)：应用提示“已损坏”时，先检查来源和签名。

@@ -215,7 +215,8 @@
         "nixpkgs": "nixpkgs",
         "nixpkgs-darwin": "nixpkgs-darwin",
         "nixpkgs-unstable": "nixpkgs-unstable",
-        "sops-nix": "sops-nix"
+        "sops-nix": "sops-nix",
+        "stablyai-orca": "stablyai-orca"
       }
     },
     "sops-nix": {
@@ -238,6 +239,23 @@
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Mic92/sops-nix.git"
+      }
+    },
+    "stablyai-orca": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797760474,
+        "narHash": "sha256-MgyFXvJsMBCyV1DBPoGM8zTJCVN9/QQqJet4DgrAols=",
+        "ref": "refs/heads/main",
+        "rev": "2e57b4a68025c1a65d62817daa59097befd42c6b",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/stablyai/homebrew-orca.git"
+      },
+      "original": {
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/stablyai/homebrew-orca.git"
       }
     }
   },

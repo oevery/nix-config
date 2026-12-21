@@ -23,3 +23,4 @@
 - 正式 TUI 以稳定动作标识连接首页、模块和搜索；查看状态、跟随日志、预览更新不借用管理员权限。Mihomo 的配置与服务操作交给配套的 `mihomoctl`。详情展示服务与配置状态，不自动验证出口；只有用户主动诊断才显示该次接口验证的回执。
 - `apps/mihomo` 在 macOS 由 nix-darwin 管理 LaunchDaemon；Linux 的用户模块只提供控制器和 systemd 单元产物，由管理员审阅、固定引用并单独安装系统服务。可变配置、源凭据和状态不写入 Nix store。
 - `apps/multica` 与 `apps/omp` 可单独启用；同选时 runner 通过用户 profile 发现 OMP。Linux 的 Magpie 网关和 Multica runner 不接管 Mac 的桌面 cask。
+- `apps/orca` 在 Linux 由 Home Manager 提供固定版本的独立 Server 和用户服务，Mac 桌面端由 nix-darwin 管理官方 cask。Server 通过用户 profile 查找 OMP，模型、Skills 和 MCP 沿用用户配置。
