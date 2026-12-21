@@ -17,7 +17,6 @@ mkHost (
       "apps/omp"
       "apps/multica"
       "apps/magpie"
-      "apps/orca"
     ];
   }
 )

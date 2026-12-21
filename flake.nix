@@ -44,10 +44,6 @@
       url = "git+https://github.com/libracoder/homebrew-kiri.git?shallow=1";
       flake = false;
     };
-    stablyai-orca = {
-      url = "git+https://github.com/stablyai/homebrew-orca.git?shallow=1";
-      flake = false;
-    };
   };
 
   outputs =
@@ -63,7 +59,6 @@
       homebrew-cask,
       brewforge-chinese,
       libracoder-kiri,
-      stablyai-orca,
       ...
     }@inputs:
     let
@@ -111,7 +106,6 @@
         "homebrew/homebrew-cask" = homebrew-cask;
         "brewforge/homebrew-chinese" = brewforge-chinese;
         "libracoder/homebrew-kiri" = libracoder-kiri;
-        "stablyai/homebrew-orca" = stablyai-orca;
       };
 
       mkHostModules = settings: [ ./home.nix ] ++ myLib.resolveHostModules settings "home";

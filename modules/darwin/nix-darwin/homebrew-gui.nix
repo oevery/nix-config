@@ -1,8 +1,6 @@
 { ... }:
 
 {
-  launchd.user.envVariables.ORCA_TELEMETRY_DISABLED = "1";
-
   # macOS 下通过 Homebrew 管理的 GUI 和 App Store 应用。
   homebrew = {
     # 第三方 cask 需先在 flake.nix 中注册对应 tap。
@@ -26,10 +24,6 @@
       "chatgpt" # OpenAI ChatGPT 桌面应用。
       "magpie" # AI Agent 模型网关与本地脱敏。
       "oevery/local/multica-desktop"
-      {
-        name = "stablyai/orca/orca";
-        trusted = true;
-      }
       "stats" # 菜单栏系统监控。
 
       # 效率工具。

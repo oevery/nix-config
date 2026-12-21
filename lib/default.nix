@@ -17,7 +17,6 @@ let
     "apps/mihomo" = ../modules/apps/mihomo;
     "apps/multica" = ../modules/apps/multica;
     "apps/omp" = ../modules/apps/omp;
-    "apps/orca" = ../modules/apps/orca;
   };
   moduleRegistry =
     lib.mapAttrs (_: path: _: { home = path; }) homeGroups
