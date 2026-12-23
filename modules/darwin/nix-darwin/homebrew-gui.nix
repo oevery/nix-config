@@ -22,6 +22,7 @@
       # AI / 监控。
       # "codex" # OpenAI Codex 桌面编码代理。
       "chatgpt" # OpenAI ChatGPT 桌面应用。
+      "workbuddy-cn" # 腾讯 WorkBuddy 国内版 AI 工作助手。
       "magpie" # AI Agent 模型网关与本地脱敏。
       "oevery/local/multica-desktop"
       "stats" # 菜单栏系统监控。
