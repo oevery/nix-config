@@ -70,8 +70,11 @@
       "oevery/local/qysg" # 轻悦时光阅读器。
       "neteasemusic" # 网易云音乐。
       "obs" # 直播与录屏。
+      "krita" # 数字绘画与分层图像编辑。
+      "oevery/local/psd2live" # Live2D 模型制作与预览。
       "upscayl" # AI 图片放大工具。
       "iina" # 本地媒体播放器。
+      "steam" # 游戏与 VTube Studio 等应用管理。
 
       # 办公软件。
       "wpsoffice" # 金山 WPS Office。

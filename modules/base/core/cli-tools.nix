@@ -28,6 +28,7 @@
     # 其他常用工具
     fastfetch # 系统信息展示工具
     ffmpeg # 音视频处理工具
+    vips # 高性能图像处理与批量合成
 
     jq
     yq
