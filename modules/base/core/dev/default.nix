@@ -141,7 +141,6 @@ in
         "npm:@playwright/mcp" = "latest";
         "npm:@upstash/context7-mcp" = "latest";
         "npm:@dbx-app/cli" = "latest";
-        "npm:@dbx-app/mcp-server" = "latest";
         "npm:sfw" = "latest";
 
         # Python 工具链。
