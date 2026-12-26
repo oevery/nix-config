@@ -12,7 +12,19 @@
 
 ### 安装与更新
 
-OMP 随 Nix generation 安装；Multica CLI 随 `hms` 安装更新，详见[更新及回滚边界](../modules/apps/multica/README.md)。
+OMP 随 Nix generation 安装。Multica CLI 随 `hms` 安装更新，详见[更新及回滚边界](../modules/apps/multica/README.md)。服务端和 Mac Desktop 各自更新。要确认 Linux 节点是否已用上新版，在节点上分别检查磁盘 CLI 和运行中的 daemon：
+
+```sh
+~/.local/bin/multica --version
+pid=$(systemctl --user show multica-daemon.service -p MainPID --value)
+if [ "$pid" -gt 0 ]; then
+  "/proc/$pid/exe" --version
+else
+  systemctl --user status multica-daemon.service
+fi
+```
+
+若磁盘版本较新，等当前任务结束后按下方「重启与日志」切换，再核对进程版本和原 runtime 的在线状态。
 
 ### 首次登记
 
