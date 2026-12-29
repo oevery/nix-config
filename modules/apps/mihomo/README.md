@@ -1,6 +1,6 @@
 # 用 mihomoctl 管理 Mihomo
 
-两端均运行支持 TUN 的系统服务；是否创建 TUN 和修改路由取决于现用配置。macOS 首次激活安装 root LaunchDaemon `org.nixos.mihomo` 和占位配置，不启动代理。Linux 只分发控制器和系统 unit `mihomo.service`，由管理员单独安装。`status`、`logs` 和 `probe` 不自动提权；服务管理、配置更新和私有订阅表访问使用 `sudo`，不会回退到用户态服务。脚本可用 `mihomoctl --non-interactive …` 禁止交互授权。
+两端均运行支持 TUN 的系统服务；是否创建 TUN 和修改路由取决于现用配置。macOS 首次激活安装 root LaunchDaemon `org.nixos.mihomo` 和占位配置，不启动代理。Linux 由独立 Home Manager 提供控制器，`hms` 按需调用 System Manager 安装或更新 `mihomo.service`。`status`、`logs` 和 `probe` 不自动提权；服务管理、配置更新和私有订阅表访问使用 `sudo`，不会回退到用户态服务。脚本可用 `mihomoctl --non-interactive …` 禁止交互授权。
 
 ## 首次使用与订阅
 
@@ -36,29 +36,34 @@ Linux 由 systemd 监督内核，退出后间隔 5 秒重启，受 systemd 启�
 
 数据位于 macOS `/Library/Application Support/Mihomo/` 或 Linux `/var/lib/mihomo/`。现用 `config.yaml` 沿用 `root:0644`，**本地用户可读取其中的节点凭据**，与私有订阅表是两种权限边界。不要与其他客户端共用可变目录；节点和规则 provider 按源配置各自的 `interval` 刷新。
 
-## Linux 安装
+## Linux 安装与升级
 
-`hms` 不安装、启用或启动系统服务。管理员先检查模块提供的 store 产物及其 `ExecStart`，确认现有 `mihomo.service` 和 `/var/lib/mihomo` 不属于另一套安装；不要覆盖发行版、第三方 unit 或现有数据。
+主机选用 `apps/mihomo` 后，系统配置和用户环境共用仓库的锁文件。普通用户执行 `hms`，只有系统切换阶段需要 sudo。首次从旧版升级时，旧 `hms` 只会激活新的用户环境，请再运行一次新版 `hms`。直接执行 `home-manager switch` 也只激活用户环境。
 
-```sh
-bundle=$(realpath "${XDG_DATA_HOME:-$HOME/.local/share}/mihomo/system")
-cat "$bundle/lib/systemd/system/mihomo.service"
-systemctl cat mihomo.service
-```
+### 首次接入
 
-仅适用于全新安装：如果已有 homelab 或发行版服务，先停在此处。模块不接管、迁移或覆盖旧服务；切换方案、停机时间及旧数据保留由管理员另行决定，不并行启动两个 TUN 服务。
-
-确保目标未被占用后，为**已审阅的确切 store 路径**建立独立 GC root，复制 unit（不要链接到用户可写的 profile），再加载：
+在可承受代理短暂中断时操作。检查 `systemctl cat mihomo.service` 和 `mihomoctl status`，确认现用版本、运行及自启状态。可先在仓库根目录构建并查看系统产物。
 
 ```sh
-sudo nix-store --realise "$bundle" --add-root /nix/var/nix/gcroots/mihomo-unit
-sudo install -o root -g root -m 0644 /nix/var/nix/gcroots/mihomo-unit/lib/systemd/system/mihomo.service /etc/systemd/system/mihomo.service
-sudo install -d -o root -g root -m 0755 /var/lib/mihomo
-# 仅用于全新安装，无配置文件时：
-sudo sh -c 'umask 022; set -C; : > /var/lib/mihomo/config.yaml'
-sudo systemctl daemon-reload
+profile=$(nix build --no-link --print-out-paths .#systemConfigs.oevery-homelab)
+cat "$profile/services/services.json"
+cat "$profile/etcFiles/etcFiles.json"
 ```
 
-安装完成后按首次使用流程添加并应用配置，再决定是否启动、开启自启。升级时先审阅和固定新产物，再替换 unit、重新加载并决定重启时间。卸载时先停止、禁用，再移除 unit 和相应 GC root；数据目录默认保留。
+- 全新安装会创建数据目录和空配置。按首次使用流程添加订阅、应用配置，再自行决定启动和自启。
+- 原模块安装的 `/etc/systemd/system/mihomo.service` 必须与 `/nix/var/nix/gcroots/mihomo-unit` 中的副本一致，且没有 drop-in 或待加载变更。授权后控制器暂存旧 unit，调用 System Manager 注册并激活新一代，按原运行状态重启并验证。订阅和配置继续使用原目录。
+- 遇到其他来源的同名服务、其他自启依赖或独立的 System Manager 配置时，先核对归属。此集成需要独占 System Manager 的主机级状态。上游引擎可能触发 Userborn，因此发现已有 Userborn 服务、程序、账户状态或 System Manager 登录 shell 时，控制器会拒绝接管。
 
-Linux 管理操作要求 systemd 已加载上述 `/etc` 副本、内容与专用 GC root 中的 unit 一致、没有额外 drop-in，也没有待重新加载的改动。仅更新用户 generation 不会替换系统服务：如果新控制器配套的 unit 与固定版本不同，仍可停止已确认归属的服务，但不能切换或刷新配置。请使用原配套控制器，或先完成管理员升级。手动替换 unit 与日常管理操作不要并发执行。
+完成后检查 `mihomoctl status`、`systemctl show mihomo.service -p FragmentPath -p MainPID` 和自启状态。再次运行 `hms` 应跳过授权。确认运行和网络正常后，管理员可删除旧的专用 GC root 链接 `/nix/var/nix/gcroots/mihomo-unit`。新系统 generation 由 System Manager 保留。
+
+### 日常切换与恢复
+
+系统切换与订阅操作共用控制器锁。内核或 unit 有变化时，仅重启原本运行的服务。自启开关由 `mihomoctl enable` 和 `mihomoctl disable` 管理。手动 `reload` 发送 SIGHUP。订阅校验使用已部署的内核，运行时还会比对实际进程。
+
+取消授权后，用户环境已更新，重试 `hms` 即可。注册、激活或重启失败时，控制器会报告失败并尝试恢复上一代或旧 unit。上一代仍完整生效时会保留原部署和健康进程。
+
+切换中断后重试 `hms`。若恢复记录显示目标已通过验证且部署完整，控制器会核对自启状态，按记录恢复启停意图，再清理迁移备份和恢复记录。健康进程会继续运行。缺少验证标记时，先恢复原部署，再尝试切换。
+
+若提示恢复未完成，保留 `/var/lib/mihomo/.system-switch`，检查 `systemctl status mihomo.service` 和 `mihomoctl logs`。若出现 `bad-setting`、外部 unit 或额外的 drop-in，请管理员先核对服务来源并处理异常，再重试 `hms`。应用旧版 Home Manager generation 后需同步核对系统版本。
+
+切换中断后，仍可查询状态和日志。服务归属确认通过时可以执行 `mihomoctl stop`，控制器会记录停服意图，重试 `hms` 时继续保持停止。启动、重启、重载、自启设置及订阅操作需等恢复完成。查看订阅列表也可能触发旧数据迁移，因此同样需要等待。回滚时若原进程仍在运行且内核匹配，控制器会保留该进程。

@@ -1,6 +1,6 @@
 # nix-config
 
-这份 Nix flake 让 Linux 和 macOS 共用 Shell、开发工具和用户配置。Linux 由 Home Manager 管理当前用户的环境，不接管宿主系统；macOS 由 nix-darwin 一次应用系统设置和 Home Manager 配置。已完成安装的用户可直接查看[日常命令速查](docs/commands-cheatsheet.md)。
+这份 Nix flake 让 Linux 和 macOS 共用 Shell、开发工具和用户配置。Linux 由 Home Manager 管理用户环境，选用 Mihomo 时由 System Manager 管理该系统服务；macOS 由 nix-darwin 一次应用系统设置和 Home Manager 配置。已完成安装的用户可直接查看[日常命令速查](docs/commands-cheatsheet.md)。
 
 ## 首次安装
 
@@ -23,10 +23,10 @@ cd ~/.config/home-manager
 
 从[主机注册表](hosts/default.nix)选择与目标系统、架构和用户名匹配的配置。命令里的名称是 **flake 输出名**，不必与系统 hostname 相同。以下是仓库当前的示例；如果目标设备不匹配，请先[新增主机](#新增主机)。
 
-| 平台 | 配置声明 | Home Manager 输出名 | nix-darwin 输出名 |
-| --- | --- | --- | --- |
-| Linux x86_64 | [Linux 示例](hosts/oevery-homelab.nix) | `oevery-homelab` | — |
-| macOS Apple Silicon | [macOS 示例](hosts/oevery-mac.nix) | `oevery-mac` | `oevery-mac` |
+| 平台 | 配置声明 | Home Manager 输出名 | System Manager 输出名 | nix-darwin 输出名 |
+| --- | --- | --- | --- | --- |
+| Linux x86_64 | [Linux 示例](hosts/oevery-homelab.nix) | `oevery-homelab` | `oevery-homelab` | — |
+| macOS Apple Silicon | [macOS 示例](hosts/oevery-mac.nix) | `oevery-mac` | — | `oevery-mac` |
 
 首次激活前，检查所选配置的两个条件：
 
@@ -43,12 +43,14 @@ nix --extra-experimental-features 'nix-command flakes' flake check --no-write-lo
 
 检查通过不代表凭据可解密。确认已满足上一步的条件后，按平台选择一条激活命令，将示例输出名替换为所选配置的名称：
 
-**Linux：** homelab 的系统设置由管理员按 [Linux daemon 接入教程](docs/linux-nix-conf.md)单独安装。下面的命令只切换目标用户的环境，无需 `sudo`，也不会安装或更新 daemon 配置：
+**Linux：** homelab 的 Nix daemon 设置由管理员按 [Linux daemon 接入教程](docs/linux-nix-conf.md)单独安装。下面的命令只切换目标用户的环境，无需 `sudo`，也不会安装或更新 daemon 配置：
 
 ```bash
 home_name=oevery-homelab
 nix --extra-experimental-features 'nix-command flakes' run ".#homeConfigurations.${home_name}.config.programs.home-manager.package" -- switch --flake ".#${home_name}"
 ```
+
+选用 `apps/mihomo` 的 Linux 主机首次安装或从旧版升级时，激活用户环境后再运行一次新版 `hms`，完成 [Mihomo 系统服务安装或迁移](modules/apps/mihomo/README.md#linux-安装与升级)。
 
 **macOS：** 使用 `darwinName` 对应的输出，一次激活系统和用户配置，无需再单独运行 `home-manager switch`：
 
@@ -67,14 +69,14 @@ sudo nix --extra-experimental-features 'nix-command flakes' run .#darwin-rebuild
 | 检查后应用配置 | `hms` | `drs` |
 | 切换时显示错误调用栈 | `hmst` | `drst` |
 
-`hms` 只切换用户环境。主机选用了 [`apps/multica`](modules/apps/multica/README.md) 或 [`apps/magpie`](modules/apps/magpie/README.md) 时，激活会安装或更新对应的 CLI。`drs` 还会执行配置中声明的 Homebrew 升级和清理。仅需验证时不要运行切换命令。
+`hms` 先切换用户环境。选用 `apps/mihomo` 的 Linux 主机在系统配置需要应用时才请求 sudo，运行中的 Mihomo 可能短暂重启。取消后可直接重试 `hms`。主机选用了 [`apps/multica`](modules/apps/multica/README.md) 或 [`apps/magpie`](modules/apps/magpie/README.md) 时，激活会安装或更新对应的 CLI。`drs` 还会执行配置中声明的 Homebrew 升级和清理。仅需验证时不要运行切换命令。
 
 Rust 由 mise 按需安装，而不是在激活时下载。需要时运行 `mise install rust`，再用 `mise exec -- rustc --version` 和 `mise exec -- cargo --version` 检查。首次安装需要联网，已有的 `~/.cargo` 和 `~/.rustup` 会保留。
 
 - [命令速查](docs/commands-cheatsheet.md)：更新 flake、构建检查和清理旧代。
 - [hmops 控制台](modules/apps/hmops/README.md)：按本机模块使用交互终端或非交互命令，同步已锁定配置或分阶段更新。
 - [Linux 任务执行节点](docs/agent-runner.md)：组合 `apps/multica` 和 `apps/omp`，登记节点并验证 OMP 任务。
-- [macOS Mihomo 运维](modules/apps/mihomo/README.md)：设置完整配置源、管理进程与开机自启、检查更新和日志。
+- [Mihomo 运维（Linux / macOS）](modules/apps/mihomo/README.md)：安装与升级服务、管理订阅和开机自启、查看状态与日志。
 - [Linux Nix daemon 配置](docs/linux-nix-conf.md)和 [macOS 系统模块](modules/darwin/nix-darwin/core.nix)：区分用户设置与系统设置。
 - [macOS Quarantine 排障](docs/quarantine.md)：应用提示“已损坏”时，先检查来源和签名。
 

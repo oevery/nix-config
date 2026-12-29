@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::{
     env, fs,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
 };
 
 #[derive(Clone, Deserialize)]
@@ -110,6 +110,13 @@ impl Step {
         cmd.args(self.args);
         Ok(cmd)
     }
+    pub fn exit_reason(&self, status: ExitStatus) -> Option<&'static str> {
+        match (self.program, status.code()) {
+            ("hms", Some(77)) => Some("用户环境已更新，系统配置待授权，请重试 hms"),
+            ("hms", Some(70)) => Some("用户环境已更新，系统配置激活失败，请检查 hms 输出"),
+            _ => None,
+        }
+    }
     pub fn execute(&self, interactive: bool, quiet: bool) -> Result<(), String> {
         let mut cmd = self.command(interactive)?;
         if self.preflight() {
@@ -128,6 +135,8 @@ impl Step {
         let status = cmd.status().map_err(|err| err.to_string())?;
         if status.success() {
             Ok(())
+        } else if let Some(reason) = self.exit_reason(status) {
+            Err(reason.into())
         } else {
             Err(format!(
                 "{} ({status})；{}",
@@ -381,7 +390,11 @@ impl Host {
             steps.push(Step::new("更新锁文件", "flu", &[]))
         }
         steps.push(Step::new(
-            "检查并应用配置",
+            if !mac && self.has("mihomo") {
+                "检查并应用配置（按需授权）"
+            } else {
+                "检查并应用配置"
+            },
             if mac { "drs" } else { "hms" },
             &[],
         ));

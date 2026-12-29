@@ -1,7 +1,27 @@
-{ inputs, pkgs, lib, ... }:
+{
+  inputs,
+  pkgs,
+  lib,
+  host,
+  ...
+}:
 let
-  inherit (import ./packages.nix { inherit inputs pkgs lib; }) ctl unit;
-in {
+  inherit
+    (import ./packages.nix {
+      inherit
+        inputs
+        pkgs
+        lib
+        host
+        ;
+    })
+    ctl
+    ;
+in
+{
   home.packages = [ ctl ];
-  xdg.dataFile."mihomo/system".source = unit;
+  home.file.".local/share/home-manager/switch-system".source =
+    pkgs.writeShellScript "switch-system" ''
+      exec ${lib.getExe ctl} --switch-system
+    '';
 }

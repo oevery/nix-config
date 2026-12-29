@@ -61,6 +61,8 @@ Multica 和 Magpie 的「查询服务状态」在详情页显示缓存的 `LoadS
 
 Agent 可在更新命令末尾加 `--json`：不请求人工认证，结果包含已完成阶段，失败时还包括 `STEP_FAILED`、失败阶段、未执行阶段和非零退出码。`hmops update --plan --json` 只返回计划。
 
+Linux 选用 Mihomo 时，`sync` 和 `update` 通过 `hms` 在用户环境切换后按需申请系统授权。非交互模式使用 `sudo -n`。遇到待授权或激活失败时，JSON 的 `step` 为 `hms`，`reason` 说明原因。用户环境已更新时可直接重试 `hms`。首次升级请参阅 [Mihomo 迁移说明](../mihomo/README.md#linux-安装与升级)。
+
 更新前用 `hmops update --all --plan` 查看顺序。仓库位置与 `hc`、`flu` 相同，为 `~/.config/home-manager`。更新只在上一步成功后继续，不自动 stash、reset、提交、推送或回滚。`flu` 会留下未提交的锁文件差异，未处理前下一次同步会拒绝运行。`drs` 可能升级或清理 Homebrew；Linux 激活可能更新 runner 和网关。确保空闲再切换。`update --all` 不会额外刷新 Mihomo 订阅。系统操作交回原命令处理认证，Agent 可显式使用 `--non-interactive`；没有权限或外部工具需要额外输入时不应视为成功。SSH 断开不保证任务继续，长操作请使用已有的持久终端会话。
 
 **清理空间：** 共享配置关闭 mise 升级后的自动清理。默认勾选可用的 mise 未使用版本（`--mise`）和 APT 过期缓存（`--apt`）。APT 无用依赖（`--autoremove`）与 Docker（`--docker`）需手动选择。显式选项替换默认选择，例如 `hmops clean --mise --apt --plan`。去掉 `--plan` 后在终端预览并确认。

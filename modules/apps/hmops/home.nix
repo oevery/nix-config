@@ -2,7 +2,7 @@
 {
   home.packages = [ (pkgs.callPackage ./package.nix {
     controller = if builtins.elem "apps/mihomo" host.modules then
-      (import ../mihomo/packages.nix { inherit inputs lib pkgs; }).ctl else null;
+      (import ../mihomo/packages.nix { inherit inputs lib pkgs host; }).ctl else null;
   }) ];
   home.extraBuilderCommands = lib.optionalString (pkgs.stdenv.isLinux && configurationRevision != null) ''
     printf '%s\n' ${lib.escapeShellArg configurationRevision} > "$out/hmops-revision"

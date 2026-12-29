@@ -885,7 +885,7 @@ impl State {
         let mut dirty = false;
         if let Some(HostCheck::Running(pane)) = &mut self.host_check {
             if let Some(result) = pane
-                .poll(false, &mut dirty)
+                .poll(None, &mut dirty)
                 .unwrap_or_else(|err| Some(Err(err.to_string())))
             {
                 self.host_check = Some(HostCheck::Finished(result, pane.transcript()));
@@ -952,7 +952,7 @@ impl State {
             let result = match &mut job.worker {
                 Some(Worker::Check(rx)) => poll(rx),
                 Some(Worker::Command(pane)) => pane
-                    .poll(step.interactive(), &mut dirty)
+                    .poll(Some(step), &mut dirty)
                     .unwrap_or_else(|err| Some(Err(err.to_string()))),
                 None if step.preflight() => {
                     job.worker = Some(Worker::Check(spawn(move || step.execute(false, true))));

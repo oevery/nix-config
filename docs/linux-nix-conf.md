@@ -1,6 +1,8 @@
 # 在 Debian 上管理 Nix daemon
 
-[linux-daemon.conf](../config/nix/linux-daemon.conf) 是 homelab 的系统配置来源，适用于多用户 Nix 和 systemd。管理员把它复制到 `/etc/nix/`，安装器的 `nix.conf` 只负责包含这份副本。不要把系统配置软链到普通用户可写的仓库。`git pull` 和 `hms` 都不会更新副本、申请系统权限或重启服务。
+[linux-daemon.conf](../config/nix/linux-daemon.conf) 是 homelab 的 Nix daemon 配置来源，适用于多用户 Nix 和 systemd。管理员把它复制到 `/etc/nix/`，安装器的 `nix.conf` 只负责包含这份副本。不要把系统配置软链到普通用户可写的仓库。
+
+`git pull` 和 `hms` 都不会更新这份副本或重启 Nix daemon。选用 Mihomo 的主机运行 `hms` 时，会按需申请 sudo 更新 [Mihomo 系统服务](../modules/apps/mihomo/README.md#linux-安装与升级)。
 
 ## 配置项说明
 

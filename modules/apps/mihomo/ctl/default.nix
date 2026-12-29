@@ -5,7 +5,7 @@
   python3,
   runCommand,
   stdenv,
-  mihomoPath,
+  mihomoPath ? null,
   serviceName,
   stateDir,
   configFile,
@@ -15,7 +15,7 @@
   runMarker ? null,
   sudoPath ? "/usr/bin/sudo",
   systemctlPath ? "/usr/bin/systemctl",
-  validationUnit ? null,
+  systemProfile ? null,
 }:
 
 let
@@ -41,23 +41,25 @@ let
       runMarker
       sudoPath
       systemctlPath
-      validationUnit
+      systemProfile
       pythonPath
       ;
     curlPath = lib.getExe curl;
   };
 in
-assert lib.assertMsg (lib.all (lib.hasPrefix "/") [
-  mihomoPath
-  stateDir
-  configFile
-  controlDir
-  sudoPath
-  systemctlPath
-]) "mihomoctl：运行路径必须是绝对路径。";
+assert lib.assertMsg (lib.all (lib.hasPrefix "/") (
+  [
+    stateDir
+    configFile
+    controlDir
+    sudoPath
+    systemctlPath
+  ]
+  ++ lib.optional (!platform.isLinux) mihomoPath
+)) "mihomoctl：运行路径必须是绝对路径。";
 assert lib.assertMsg (
-  !platform.isLinux || (serviceName == "mihomo.service" && validationUnit != null)
-) "mihomoctl：Linux 需要 mihomo.service 和配套的校验 unit。";
+  !platform.isLinux || (serviceName == "mihomo.service" && systemProfile != null)
+) "mihomoctl：Linux 需要 mihomo.service 和 System Manager 配置。";
 runCommand "mihomoctl"
   {
     nativeBuildInputs = [ makeWrapper ];
@@ -68,6 +70,7 @@ runCommand "mihomoctl"
     mkdir -p "$appDir" "$out/bin"
     cp ${./mihomoctl.py} "$appDir/__main__.py"
     cp ${backend} "$appDir/backend.py"
+    ${lib.optionalString platform.isLinux ''cp ${./switch.py} "$appDir/switch.py"''}
     cp ${./errors.py} "$appDir/errors.py"
     cp ${./paths.py} "$appDir/paths.py"
     cp ${./subscriptions.py} "$appDir/subscriptions.py"

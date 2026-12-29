@@ -125,7 +125,7 @@ def download(url, target):
         raise ControlError(f"下载失败（curl 退出码：{result.returncode}），当前订阅和配置未变更。")
 
 
-def validate(candidate):
+def validate(candidate, core):
     try:
         config = yaml.safe_load(candidate.read_bytes())
     except (yaml.YAMLError, UnicodeError, RecursionError) as error:
@@ -135,7 +135,7 @@ def validate(candidate):
     if not isinstance(config, dict) or not isinstance(config.get("rules"), list) or not config["rules"]:
         raise ControlError("请使用包含 `rules` 的完整 Mihomo 配置，而不是节点订阅。")
     result = subprocess.run(
-        [SETTINGS["mihomoPath"], "-d", STATE, "-f", candidate, "-t"],
+        [core, "-d", STATE, "-f", candidate, "-t"],
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -154,6 +154,10 @@ def validate(candidate):
 
 def restart_and_check(service, old_pid):
     service.restart()
+    wait_for_restart(service, old_pid)
+
+
+def wait_for_restart(service, old_pid):
     deadline = time.monotonic() + 20
     observation = None
     while time.monotonic() < deadline:
@@ -215,10 +219,11 @@ def update_config(service, data, selected, args):
         stage = Path(directory)
         candidate = stage / "config.yaml"
         download(selected["url"], candidate)
-        validate(candidate)
+        core = service.require_managed(applying=True) if hasattr(service, "require_managed") else SETTINGS["mihomoPath"]
+        validate(candidate, core)
 
-        if hasattr(service, "require_managed"):
-            service.require_managed(applying=True)
+        if hasattr(service, "require_managed") and service.require_managed(applying=True) != core:
+            raise ControlError("校验期间 Mihomo 内核发生变化，请重试。")
         changed = effective_content(candidate.read_bytes()) != effective_content(CONFIG.read_bytes())
         old_pid = None
         backup = None
@@ -363,7 +368,9 @@ def main():
     update = config_commands.add_parser("update", help="从已保存的配置源下载并应用配置")
     update.add_argument("--json", action="store_true")
     boot_args = sys.argv[1:]
-    if hasattr(Backend, "boot_autostart") and boot_args in (
+    if boot_args == ["--switch-system"] and hasattr(Backend, "current"):
+        args = argparse.Namespace(command="switch_system")
+    elif hasattr(Backend, "boot_autostart") and boot_args in (
         ["--run-boot-autostart"], ["--skip-boot-autostart"]
     ):
         args = argparse.Namespace(command="boot_autostart", skip=boot_args[0] == "--skip-boot-autostart")
@@ -398,6 +405,21 @@ def main():
             return logs.history(SETTINGS, 100 if args.n is None else args.n, args.follow)
         except PermissionError:
             raise ControlError("当前用户无权读取服务日志；未自动提权。") from None
+    switching = args.command == "switch_system"
+    if switching and os.geteuid() != 0:
+        if service.current():
+            print("Mihomo 系统配置已是当前版本。")
+            return
+        print("用户环境已更新，Mihomo 系统配置需要管理员授权。", file=sys.stderr)
+        noninteractive = os.getenv("HMOPS_NONINTERACTIVE") == "1" or not sys.stdin.isatty() or not sys.stderr.isatty()
+        status = subprocess.run([
+            SETTINGS["sudoPath"], *(["-n"] if noninteractive else []), "--",
+            SETTINGS["pythonPath"], "-I", str(APP_DIR), "--switch-system",
+        ], check=False).returncode
+        if status:
+            print("系统配置尚未完成，请检查授权或系统服务后重试 hms。", file=sys.stderr)
+            return 77 if status == 1 else 70
+        return
     if os.geteuid() != 0:
         auth_mode = getattr(args, "auth_mode", None)
         noninteractive = (auth_mode == "cached" if auth_mode else
@@ -414,16 +436,26 @@ def main():
         if os.read(sys.stdin.fileno(), 1) != b"G":
             raise OperationInterrupted
         watch_interrupt()
+    if switching:
+        os.umask(0o022)
+        CONTROL.mkdir(mode=0o755, exist_ok=True)
     os.umask(0o077)
     if PLACEHOLDER is not None and not CONTROL.is_dir():
         raise ControlError("Mihomo 尚未通过 nix-darwin 激活。")
     require_root_owned(CONTROL, stat.S_ISDIR)
-    if hasattr(service, "require_managed"):
-        service.require_managed(applying=args.command == "config" or getattr(args, "action", None) == "use")
     lock_path = CONTROL / ".ctl.lock"
     require_root_owned(lock_path, stat.S_ISREG, missing_ok=True)
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if switching:
+            from switch import switch
+            os.umask(0o022)
+            return switch(service, CONFIG, validate, wait_for_restart)
+        if hasattr(service, "require_managed"):
+            # Even subscription list can migrate the legacy registry under this lock.
+            if service.pending.exists() and args.command != "stop":
+                raise ControlError("系统切换尚未完成，请先运行 hms 恢复。")
+            service.require_managed(applying=args.command == "config" or getattr(args, "action", None) == "use")
         if args.command == "boot_autostart" and hasattr(service, "boot_autostart"):
             if args.skip and require_root_owned(LEGACY_SOURCE, stat.S_ISREG, missing_ok=True):
                 LEGACY_SOURCE.chmod(0o600)
@@ -446,10 +478,15 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except ControlError as error:
+        if sys.argv[1:] == ["--switch-system"]:
+            print(f"mihomoctl: {error}", file=sys.stderr)
+            sys.exit(70)
         sys.exit(f"mihomoctl: {error}")
     except subprocess.TimeoutExpired:
-        sys.exit("mihomoctl: 操作超时，请检查配置或服务状态。")
+        print("mihomoctl: 操作超时，请检查配置或服务状态。", file=sys.stderr)
+        sys.exit(70 if sys.argv[1:] == ["--switch-system"] else 1)
     except (OSError, subprocess.SubprocessError):
-        sys.exit("mihomoctl: 系统操作失败，请检查服务日志和权限。")
+        print("mihomoctl: 系统操作失败，请检查服务日志和权限。", file=sys.stderr)
+        sys.exit(70 if sys.argv[1:] == ["--switch-system"] else 1)
     except (KeyboardInterrupt, OperationInterrupted):
         sys.exit(130)

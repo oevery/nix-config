@@ -12,6 +12,7 @@
 
 ```bash
 nix eval --raw --no-write-lock-file '.#homeConfigurations.oevery-homelab.activationPackage.drvPath'
+nix eval --raw --no-write-lock-file '.#systemConfigs.oevery-homelab.drvPath'
 nix eval --raw --no-write-lock-file '.#darwinConfigurations.oevery-mac.config.system.build.toplevel.drvPath'
 ```
 
@@ -21,12 +22,12 @@ nix eval --raw --no-write-lock-file '.#darwinConfigurations.oevery-mac.config.sy
 | --- | --- |
 | `flu` 或 `flu <input>` | 更新全部或指定 flake 输入，修改锁文件，不激活 |
 | `brewup`（macOS） | 更新锁定的 Homebrew 引擎并验证构建，不升级已安装应用 |
-| `hms` / `hmst`（Linux） | 先运行 `hc`，成功后切换用户环境；`hmst` 在切换时显示错误调用栈。不更新 Debian、系统 daemon 或 Docker |
+| `hms` / `hmst`（Linux） | 先运行 `hc`，切换用户环境后按需授权应用 Mihomo 系统配置。`hmst` 在切换时显示错误调用栈 |
 | `drs` / `drst`（macOS） | 先运行 `hc`，成功后统一切换 nix-darwin 和 Home Manager；`drst` 在切换时显示错误调用栈 |
 
 **`drs` 和 `drst` 不只是检查：** 切换会按锁定的 taps 升级 Homebrew 软件，并按 `zap` 规则清理已移出清单的 cask，可能删除应用偏好。只想检查配置时用 `hc` 或 `nix flake check`。
 
-首次安装、尚无这些命令时，使用 [README 中的原生切换命令](../README.md#首次安装)。系统级操作另见 [Linux daemon 配置](linux-nix-conf.md)与 [macOS Mihomo 运维](../modules/apps/mihomo/README.md)。
+首次安装、尚无这些命令时，使用 [README 中的原生切换命令](../README.md#首次安装)。系统级操作另见 [Linux daemon 配置](linux-nix-conf.md)与 [Mihomo 运维](../modules/apps/mihomo/README.md)。
 
 ## 清理旧代
 

@@ -128,8 +128,8 @@ impl CommandPane {
         self.parser.screen()
     }
 
-    pub fn poll(&mut self, interactive: bool, dirty: &mut bool) -> io::Result<Option<Reply<()>>> {
-        if interactive {
+    pub fn poll(&mut self, step: Option<Step>, dirty: &mut bool) -> io::Result<Option<Reply<()>>> {
+        if step.is_some_and(|step| step.interactive()) {
             self.input()?;
         }
         let status = self.exit_status()?;
@@ -154,6 +154,8 @@ impl CommandPane {
                     Err("用户中断".into())
                 } else if status.success() {
                     Ok(())
+                } else if let Some(reason) = step.and_then(|step| step.exit_reason(status)) {
+                    Err(reason.into())
                 } else {
                     Err(status.to_string())
                 }

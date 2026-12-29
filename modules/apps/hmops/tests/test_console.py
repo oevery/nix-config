@@ -823,6 +823,22 @@ echo "fixture $*" >&2
         self.see("fixture prune --tools --dry-run")
         self.assertEqual(calls.read_text().splitlines(), ["mise prune --tools --dry-run"] * 2)
 
+    def test_sync_reports_pending_authorization_or_failed_activation(self):
+        (self.root / ".config/home-manager").mkdir(parents=True)
+        env = dict(os.environ, HOME=str(self.root), XDG_CONFIG_HOME=str(self.root),
+                   PATH=f"{self.root}:{os.environ['PATH']}")
+        for program, script in {"git": "exit 0", "hms": 'test "$HMOPS_NONINTERACTIVE" = 1 && exit "$STATUS"'}.items():
+            path = self.root / program
+            path.write_text("#!/bin/sh\n" + script + "\n")
+            path.chmod(0o700)
+        for code, message in (("77", "待授权"), ("70", "激活失败")):
+            result = subprocess.run([BINARY, "sync", "--json"], check=False, capture_output=True,
+                                    text=True, env={**env, "STATUS": code})
+            self.assertNotEqual(result.returncode, 0)
+            data = json.loads(result.stdout)
+            self.assertEqual(data["step"], "hms")
+            self.assertIn(message, data["reason"])
+
     def start_update(self, width, hms=None):
         (self.root / ".config/home-manager").mkdir(parents=True)
         programs = {
@@ -863,6 +879,12 @@ test "$reply" = "fixture-answer" && echo applied''',
         self.keys("/")
         self.keys("fixture-answer", "Enter")
         self.see("没有匹配行")
+
+    def test_update_reports_pending_system_authorization(self):
+        self.start_update(104, "echo 'fixture-confirm>'\nread reply\nexit 77")
+        self.keys("Enter")
+        self.see("更新已停止", "系统配置待授权", "未执行")
+        self.assertFalse((self.root / "finished").exists())
 
     def test_update_interrupt_skips_remaining_steps(self):
         self.start_update(80)

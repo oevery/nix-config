@@ -11,7 +11,13 @@ let
     pkgs.writeShellScriptBin name ''
       set -eu
       hc
-      exec home-manager switch ${lib.escapeShellArgs flags} --flake "$HOME/.config/home-manager#${host.homeConfigurationName}"
+      home-manager switch ${lib.escapeShellArgs flags} --flake "$HOME/.config/home-manager#${host.homeConfigurationName}"
+
+      # Use the newly activated generation, even when this shell still has the old PATH.
+      hook="$HOME/.local/share/home-manager/switch-system"
+      if [ -e "$hook" ] || [ -L "$hook" ]; then
+        exec "$hook"
+      fi
     '';
 in
 lib.mkIf pkgs.stdenv.isLinux {
