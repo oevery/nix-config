@@ -20,10 +20,10 @@
     "brewforge-chinese": {
       "flake": false,
       "locked": {
-        "lastModified": 1798453881,
-        "narHash": "sha256-qCj2Fd4X3WrHDElxxN+Xlpt26iyjcrf1Ptos4ouiOR4=",
+        "lastModified": 1798538065,
+        "narHash": "sha256-t65zXB+KskXttFwVLVmTp/HBDSJ/+HH3IqNXDoaYWWc=",
         "ref": "refs/heads/main",
-        "rev": "3ad9979e61abe3e0e8b0c876e0f59c83571e2b9b",
+        "rev": "819b4c2a40833f0f2db0585096f9a053a9060bd0",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Brewforge/homebrew-chinese.git"
@@ -120,10 +120,10 @@
     "homebrew-cask": {
       "flake": false,
       "locked": {
-        "lastModified": 1798498355,
-        "narHash": "sha256-yKL46JPEbHaNUCLMyvcfGGxb13zNHGqvTB4qkMa0hxc=",
+        "lastModified": 1798592039,
+        "narHash": "sha256-3U+1auOztrBd7aIpR6z9qKQ+9/VpQSgYQc7++K/DaQY=",
         "ref": "refs/heads/main",
-        "rev": "8414b66bd047267cda18c8dd30456b34bca6f320",
+        "rev": "9c0aa0ce7d35ebca02a11b0b58ebf00b72c79615",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/homebrew/homebrew-cask.git"
@@ -137,10 +137,10 @@
     "homebrew-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1798505174,
-        "narHash": "sha256-2vFcWv7CmHg50utQeGSjiUQ+KFVV3uegHtBTmb1zKyw=",
+        "lastModified": 1798592408,
+        "narHash": "sha256-G139EP2fEgGmbNVo72qjb2n2vGobYRO/TsVqOJ6fbRs=",
         "ref": "refs/heads/main",
-        "rev": "c360d89bc5d039132368be61ab6db27f6536d3cb",
+        "rev": "adc1ae948db82119860c45b46e52cf5a116a7728",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/homebrew/homebrew-core.git"
@@ -231,10 +231,10 @@
     },
     "nixpkgs-darwin": {
       "locked": {
-        "lastModified": 1798405109,
-        "narHash": "sha256-YEMH/LKEJK1DNAT+PFHQ2LCR/fYyYag3NWKFXUPa00s=",
+        "lastModified": 1798511335,
+        "narHash": "sha256-XphpjDpIxriBIL6r/s6jtjqRmSy1m/b3ePUfcecgjK4=",
         "ref": "nixpkgs-26.05-darwin",
-        "rev": "aefde87989dcb1ffce105c2a24bbfbcc445f413d",
+        "rev": "932ad98504cf9f3a99eb737068769f8639afcdfa",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs.git"
@@ -248,10 +248,10 @@
     },
     "nixpkgs-unstable": {
       "locked": {
-        "lastModified": 1798263493,
-        "narHash": "sha256-Xzd94Vb2UCVgPn2bCJ3LAsga+oRiIb8/d8sUdNqcZNY=",
+        "lastModified": 1798438598,
+        "narHash": "sha256-qbAXRZVJl54Pgk4ol2w2Ka0a+jkJB8TfFTIQmeBt7Vc=",
         "ref": "nixpkgs-unstable",
-        "rev": "dc6ea0273c338051f4e9a3cbfc6f6525e1a04aa0",
+        "rev": "f4b8fa8a823ecf1d03837dc35ddc407cd65b441e",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/NixOS/nixpkgs.git"
